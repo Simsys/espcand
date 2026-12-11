@@ -1,0 +1,204 @@
+   Compiling proc-macro2 v1.0.95
+   Compiling unicode-ident v1.0.18
+   Compiling equivalent v1.0.2
+   Compiling hashbrown v0.17.2
+   Compiling somni-parser v0.3.1
+   Compiling litrs v0.4.1
+   Compiling serde_core v1.0.230
+   Compiling serde v1.0.230
+   Compiling unsafe-libyaml v0.2.11
+   Compiling itoa v1.0.15
+   Compiling ryu v1.0.20
+    Checking byteorder v1.5.0
+   Compiling ident_case v1.0.1
+    Checking critical-section v1.2.0
+    Checking stable_deref_trait v1.2.0
+   Compiling typenum v1.18.0
+   Compiling heapless v0.9.4
+    Checking embedded-hal v1.0.0
+    Checking cfg-if v1.0.1
+    Checking hash32 v0.3.1
+    Checking embedded-io v0.7.1
+    Checking futures-core v0.3.31
+   Compiling fnv v1.0.7
+   Compiling paste v1.0.15
+    Checking embedded-io-async v0.7.0
+    Checking futures-sink v0.3.31
+    Checking nb v1.1.0
+   Compiling strsim v0.11.1
+   Compiling embassy-sync v0.8.0
+    Checking riscv-pac v0.2.0
+   Compiling riscv-target-parser v0.1.3
+   Compiling portable-atomic v1.11.1
+   Compiling document-features v0.2.11
+   Compiling embedded-hal-async v1.0.0
+    Checking mutex-traits v1.0.1
+   Compiling quote v1.0.40
+   Compiling riscv-rt v0.16.0
+   Compiling version_check v0.9.5
+   Compiling indexmap v2.14.2
+   Compiling syn v2.0.104
+   Compiling syn v3.0.10
+    Checking nb v0.1.3
+   Compiling autocfg v1.5.0
+    Checking void v1.0.2
+   Compiling winnow v1.0.5
+   Compiling generic-array v0.14.7
+    Checking embedded-hal v0.2.7
+    Checking cmov v0.5.4
+   Compiling esp-riscv-rt v0.16.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-riscv-rt)
+   Compiling esp32c3 v0.35.0
+    Checking hybrid-array v0.4.10
+   Compiling embassy-hal-internal v0.4.0
+    Checking log v0.4.35
+   Compiling num-traits v0.2.19
+    Checking ctutils v0.4.9
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+    Checking esp-config v0.9.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-config)
+    Checking zeroize v1.9.2
+    Checking cpubits v0.1.1
+   Compiling somni-expr v0.3.2
+   Compiling embedded-io-async v0.6.1
+   Compiling heck v0.5.0
+    Checking embedded-storage v0.3.2
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.2
+   Compiling embassy-sync v0.9.0
+    Checking vcell v0.1.3
+    Checking embedded-storage-async v0.4.1
+    Checking embedded-can v0.4.1
+   Compiling embassy-time-driver v0.2.3
+    Checking esp-metadata-generated v0.7.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-metadata-generated)
+    Checking crypto-common v0.1.6
+    Checking block-buffer v0.10.4
+    Checking gcd v2.3.0
+   Compiling indoc v2.0.6
+    Checking embassy-futures v0.1.2
+   Compiling termcolor v1.4.1
+    Checking embedded-io v0.6.1
+    Checking fugit v0.5.0
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling somni-template v0.3.2
+    Checking embassy-embedded-hal v0.6.0
+    Checking digest v0.10.7
+    Checking static_cell v2.1.1
+    Checking rand_core v0.6.4
+    Checking rand_core v0.9.3
+   Compiling rustversion v1.0.23
+    Checking rand_core v0.10.1
+   Compiling toml_edit v0.25.21+spec-1.1.0
+    Checking ufmt-write v0.1.0
+    Checking universal-hash v0.6.1
+    Checking digest v0.11.3
+    Checking bytemuck v1.25.2
+    Checking polyval v0.7.3
+   Compiling embassy-time-queue-utils v0.3.2
+    Checking ghash v0.6.0
+    Checking const-default v1.0.0
+   Compiling esp-wifi-sys-esp32c3 v0.3.0 (https://github.com/esp-rs/esp-wifi-sys.git?rev=34d9bb1#34d9bb19)
+    Checking linked_list_allocator v0.10.5
+   Compiling smoltcp v0.13.1
+    Checking allocator-api2 v0.3.0
+   Compiling embassy-executor v0.10.0
+   Compiling heapless v0.8.0
+   Compiling jiff v0.2.15
+   Compiling esp-rom-sys v0.1.6 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-rom-sys)
+   Compiling esp-sync v0.4.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-sync)
+   Compiling esp-println v0.19.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-println)
+    Checking embassy-executor-timer-queue v0.1.0
+   Compiling esp-storage v0.11.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-storage)
+    Checking embassy-time v0.5.2
+    Checking embedded-nal v0.9.0
+    Checking rlsf v0.2.3
+    Checking embassy-net-driver v0.2.0
+    Checking managed v0.8.0
+    Checking static_assertions v1.1.0
+    Checking bitflags v1.3.2
+    Checking cordyceps v0.3.5
+    Checking embedded-nal-async v0.9.0
+   Compiling proc-macro-crate v3.5.0
+    Checking sha2 v0.11.3
+    Checking xarxa-driver v0.2.0
+   Compiling darling_core v0.24.1
+   Compiling serde_derive v1.0.230
+   Compiling darling_core v0.21.3
+   Compiling darling_core v0.20.11
+    Checking embassy-net v0.9.1
+   Compiling riscv-macros v0.3.0
+   Compiling riscv-rt-macros v0.6.1
+   Compiling strum_macros v0.27.2
+   Compiling bitfield-macros v0.19.1
+   Compiling delegate v0.13.4
+   Compiling esp-hal-procmacros v0.24.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-hal-procmacros)
+   Compiling docsplay-macros v0.1.2
+    Checking riscv v0.15.0
+   Compiling portable_atomic_enum_macros v0.2.1
+   Compiling modular-bitfield-impl v0.12.0
+    Checking bitfield v0.19.1
+    Checking docsplay v0.1.3
+   Compiling num-derive v0.4.2
+    Checking portable_atomic_enum v0.3.1
+    Checking esp-radio-rtos-driver v0.5.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-radio-rtos-driver)
+    Checking modular-bitfield v0.12.0
+   Compiling darling_macro v0.24.1
+   Compiling darling_macro v0.20.11
+    Checking corelib v0.1.0 (/media/winni/1p4/Werkstatt/simsys/espcand/corelib)
+   Compiling darling_macro v0.21.3
+    Checking strum v0.27.2
+   Compiling darling v0.24.1
+   Compiling instability v0.3.14
+   Compiling darling v0.20.11
+   Compiling embassy-executor-macros v0.8.0
+   Compiling darling v0.21.3
+   Compiling enumset_derive v0.15.1
+   Compiling serde_yaml v0.9.34+deprecated
+    Checking enumset v1.1.15
+   Compiling esp-hal v1.3.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-hal)
+   Compiling esp-alloc v0.12.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-alloc)
+   Compiling esp-phy v0.3.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-phy)
+   Compiling esp-radio v1.0.0-beta.2 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-radio)
+   Compiling esp-rtos v0.5.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-rtos)
+   Compiling esp-backtrace v0.21.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-backtrace)
+   Compiling esp-bootloader-esp-idf v0.7.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp-hal/esp-bootloader-esp-idf)
+warning: esp-backtrace@0.21.0: The `println` feature of esp-backtrace is deprecated. Use `log-04` or `defmt` with a logger such as `esp-log`.
+    Checking espcand v0.1.0 (/media/winni/1p4/Werkstatt/simsys/espcand/esp)
+error: environment variable `CAN_BAUDRATE` not defined at compile time
+  --> src/init.rs:20:28
+   |
+20 | const CAN_BAUDRATE: &str = env!("CAN_BAUDRATE");
+   |                            ^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("CAN_BAUDRATE")` to read the variable at run time
+
+error: environment variable `SSID` not defined at compile time
+  --> src/wifi.rs:18:20
+   |
+18 | const SSID: &str = env!("SSID");
+   |                    ^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("SSID")` to read the variable at run time
+
+error: environment variable `PASSWORD` not defined at compile time
+  --> src/wifi.rs:19:24
+   |
+19 | const PASSWORD: &str = env!("PASSWORD");
+   |                        ^^^^^^^^^^^^^^^^
+   |
+   = help: use `std::env::var("PASSWORD")` to read the variable at run time
+
+warning: unused import: `Storage`
+ --> src/config.rs:9:37
+  |
+9 | use embedded_storage::{ReadStorage, Storage};
+  |                                     ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `ReadStorage`
+ --> src/config.rs:9:24
+  |
+9 | use embedded_storage::{ReadStorage, Storage};
+  |                        ^^^^^^^^^^^
+
+warning: `espcand` (bin "espcand") generated 2 warnings
+error: could not compile `espcand` (bin "espcand") due to 3 previous errors; 2 warnings emitted

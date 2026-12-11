@@ -6,7 +6,6 @@ use embassy_sync::{
     blocking_mutex::raw::CriticalSectionRawMutex,
     signal::Signal,
 };
-use embedded_storage::{ReadStorage, Storage};
 use esp_println::print;
 use esp_storage::FlashStorage;
 
@@ -22,7 +21,7 @@ const CONF_BUFFER_SIZE: usize = 1024;
 const NVS_BASE_ADDRESS: Result<u32, ParseIntError> = u32::from_str_radix(env!("NVS_BASE_ADDRESS"), 16);
 
 pub struct Config {
-    flash: FlashStorage,
+    flash: FlashStorage<'static>,
     base_address: u32,
     pfilters: PFilters<FILTER_SIZE>, 
     nfilters: NFilters<FILTER_SIZE>,
@@ -32,7 +31,7 @@ pub struct Config {
 
 impl Config {
     pub fn new(
-        flash: FlashStorage,
+        flash: FlashStorage<'static>,
         can_bit_rate: CanBitRate, 
         sig_can_bit_rate: &'static Signal<CriticalSectionRawMutex, CanBitRate>
     ) -> Self {

@@ -6,7 +6,7 @@ use embassy_time::{Duration, Timer};
 use esp_alloc as _;
 use esp_backtrace as _;
 use esp_radio::wifi::{
-    ClientConfiguration, Configuration, WifiController, WifiDevice, WifiEvent, WifiState,
+    AuthenticationMethodConfig, Config, Interface, WifiController, sta::StationConfig,
 };
 
 use embedded_io_async::Write;
@@ -112,39 +112,31 @@ async fn socket_write_read(
     Ok(())
 }
 
+pub fn station_config() -> Config {
+    Config::Station(StationConfig::default()
+        .with_ssid(SSID.try_into().unwrap())
+        .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
+            PASSWORD.try_into().unwrap(),
+        )))
+}
+
 #[embassy_executor::task]
 pub async fn connection(mut controller: WifiController<'static>) {
-    info!("start connection task");
-    info!("Device capabilities: {:?}", controller.capabilities());
     loop {
-        if esp_radio::wifi::wifi_state() == WifiState::StaConnected {
-            controller.wait_for_event(WifiEvent::StaDisconnected).await;
-            Timer::after(Duration::from_millis(5000)).await
-        }
-        if !matches!(controller.is_started(), Ok(true)) {
-            let client_config = Configuration::Client(ClientConfiguration {
-                ssid: SSID.into(),
-                password: PASSWORD.into(),
-                ..Default::default()
-            });
-            controller.set_configuration(&client_config).unwrap();
-            info!("Starting wifi");
-            controller.start_async().await.unwrap();
-            info!("Wifi started!");
-        }
-        info!("About to connect...");
-
         match controller.connect_async().await {
-            Ok(_) => info!("Wifi connected!"),
-            Err(_e) => {
-                error!("Failed to connect to wifi");
-                Timer::after(Duration::from_millis(5000)).await
+            Ok(_) => {
+                info!("Wifi connected!");
+                if let Err(e) = controller.wait_for_disconnect_async().await {
+                    warn!("Wifi disconnect wait failed: {e:?}");
+                }
             }
+            Err(e) => error!("Failed to connect to wifi: {e:?}"),
         }
+        Timer::after(Duration::from_millis(5000)).await;
     }
 }
 
 #[embassy_executor::task]
-pub async fn net_task(mut runner: Runner<'static, WifiDevice<'static>>) {
+pub async fn net_task(mut runner: Runner<'static, Interface>) {
     runner.run().await
 }

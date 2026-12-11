@@ -6,3 +6,5 @@ debug/
 **/*.rs.bk
 
 **/*.pyc
+
+**/config.toml

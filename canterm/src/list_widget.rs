@@ -1,14 +1,15 @@
+use crate::tecalor::Tecalor;
 use ratatui::{
     Frame,
     layout::Rect,
     style::Stylize,
     widgets::{Block, List, ListItem},
 };
-use smol::io::{AsyncWrite, Error};
+use std::io::{self, Write};
+use std::fs::File;
 use std::collections::VecDeque;
 use std::{
-    pin::Pin,
-    task::{Context, Poll},
+    path::Path,
 };
 
 #[derive(Debug)]
@@ -27,7 +28,7 @@ impl<const CAP: usize> ListWidget<CAP> {
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: &Rect) {
-        let line_count = (area.height - 2) as usize;
+        let line_count = area.height.saturating_sub(2) as usize;
         let start_idx = if self.content.len() > line_count {
             self.content.len() - line_count
         } else {
@@ -71,6 +72,9 @@ impl<const CAP: usize> ListWidget<CAP> {
 pub struct ListWidgets<const CAP: usize> {
     can_widget: ListWidget<CAP>,
     cmd_widget: ListWidget<CAP>,
+    pending: Vec<u8>,
+    log: Option<File>,
+    pub tecalor: Tecalor,
 }
 
 impl<const CAP: usize> Default for ListWidgets<CAP> {
@@ -78,15 +82,14 @@ impl<const CAP: usize> Default for ListWidgets<CAP> {
         Self {
             can_widget: ListWidget::new(" Received CAN Messages "),
             cmd_widget: ListWidget::new(" Commands and Messages "),
+            pending: Vec::new(),
+            log: None,
+            tecalor: Tecalor::default(),
         }
     }
 }
 
 impl<const CAP: usize> ListWidgets<CAP> {
-    pub fn can(&mut self) -> &mut ListWidget<CAP> {
-        &mut self.can_widget
-    }
-
     pub fn cmd(&mut self) -> &mut ListWidget<CAP> {
         &mut self.cmd_widget
     }
@@ -97,37 +100,71 @@ impl<const CAP: usize> ListWidgets<CAP> {
     }
 }
 
-impl<const CAP: usize> AsyncWrite for &mut ListWidgets<CAP> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<Result<usize, Error>> {
-        let n = buf.len();
-        let mut s = String::new();
-        for c in buf {
-            if *c != b'\n' {
-                if let Some(ch) = char::from_u32(*c as u32) {
-                    s.push(ch);
+impl<const CAP: usize> ListWidgets<CAP> {
+    pub fn start_log(&mut self, path: &Path) -> io::Result<()> {
+        self.log = Some(std::fs::OpenOptions::new().create(true).append(true).open(path)?);
+        Ok(())
+    }
+
+    pub fn stop_log(&mut self) {
+        self.log = None;
+    }
+
+    pub fn reset_receive(&mut self) {
+        self.pending.clear();
+        self.tecalor.reset();
+    }
+
+    pub fn receive(&mut self, buf: &[u8]) -> io::Result<()> {
+        for &byte in buf {
+            if byte != b'\n' {
+                self.pending.push(byte);
+                continue;
+            }
+            let line = String::from_utf8_lossy(&self.pending).into_owned();
+            self.pending.clear();
+            let line = line.trim_end_matches('\r');
+            if line.starts_with("$rf,") {
+                if let Some(log) = &mut self.log {
+                    let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
+                    if let Err(err) = writeln!(log, "{}.{:03},{line}", timestamp.as_secs(), timestamp.subsec_millis()) {
+                        self.log = None;
+                        self.cmd_widget.add_item(format!("<Logging stopped: {err}>"));
+                    }
                 }
+                self.tecalor.receive(line);
+                self.can_widget.add_item(line.to_owned());
             } else {
-                if s.len() >= 3 && &s.as_str()[..3] == "$rf" {
-                    self.can_widget.add_item(s.clone());
-                } else {
-                    let s = format!("=> {}", &s.as_str());
-                    self.cmd_widget.add_item(s);
-                }
-                s.clear();
+                self.cmd_widget.add_item(format!("=> {line}"));
             }
         }
-        Poll::Ready(Ok(n))
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragmented_and_combined_lines() {
+        let mut widgets = ListWidgets::<300>::default();
+        widgets.receive(b"$rf,480,").unwrap();
+        assert!(widgets.can_widget.content.is_empty());
+        widgets.receive(b"7,01020304050607\n$echo\n$rf,1").unwrap();
+        assert_eq!(widgets.can_widget.content[0], "$rf,480,7,01020304050607");
+        assert_eq!(widgets.cmd_widget.content[0], "=> $echo");
+        widgets.receive(b"80,1,00\n").unwrap();
+        assert_eq!(widgets.can_widget.content[1], "$rf,180,1,00");
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        Poll::Ready(Ok(()))
+    #[test]
+    fn disconnect_discards_partial_line() {
+        let mut widgets = ListWidgets::<300>::default();
+        widgets.receive(b"$rf,480,").unwrap();
+        widgets.reset_receive();
+        widgets.receive(b"$echo\n").unwrap();
+        assert!(widgets.can_widget.content.is_empty());
+        assert_eq!(widgets.cmd_widget.content[0], "=> $echo");
     }
 }

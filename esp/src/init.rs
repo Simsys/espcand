@@ -10,10 +10,7 @@ use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock, rng::Rng, timer::timg::TimerGroup
 };
-use esp_radio::{
-    wifi::{WifiController, WifiDevice},
-    Controller,
-};
+use esp_radio::wifi::{WifiController, Interface, ControllerConfig};
 use esp_storage::FlashStorage;
 
 use corelib::*;
@@ -24,7 +21,7 @@ const CAN_BAUDRATE: &str = env!("CAN_BAUDRATE");
 
 #[allow(clippy::type_complexity)]
 pub fn init() -> (
-    Runner<'static, WifiDevice<'static>>,
+    Runner<'static, Interface>,
     Stack<'static>,
     WifiController<'static>,
     Can,
@@ -42,19 +39,14 @@ pub fn init() -> (
 
     esp_alloc::heap_allocator!(size: 72 * 1024);
 
-    // init esp radio
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    esp_radio_preempt_baremetal::init(timg0.timer0);
+    esp_rtos::start(timg0.timer0);
 
-    // create wifi interface
-    let esp_radio_ctrl = &*mk_static!(Controller, esp_radio::init().unwrap());
-    let (controller, interfaces) = esp_radio::wifi::new(esp_radio_ctrl, peripherals.WIFI).unwrap();
-    let wifi_interface = interfaces.sta;
-
-    // get timer for embassy
-    use esp_hal::timer::systimer::SystemTimer;
-    let systimer = SystemTimer::new(peripherals.SYSTIMER);
-    esp_hal_embassy::init(systimer.alarm0);
+    let wifi_interface = Interface::station();
+    let controller = WifiController::new(
+        peripherals.WIFI,
+        ControllerConfig::default().with_initial_config(crate::wifi::station_config()),
+    ).unwrap();
 
     // Init network stack and runner
     let config = embassy_net::Config::dhcpv4(Default::default());
@@ -88,7 +80,7 @@ pub fn init() -> (
     static SIGNAL_CAN_BIT_RATE: Signal<CriticalSectionRawMutex, CanBitRate> = Signal::new();
     let sig_can_bit_rate = &SIGNAL_CAN_BIT_RATE;
 
-    let flash = FlashStorage::new();
+    let flash = FlashStorage::new(peripherals.FLASH);
     let config = Config::new(flash, bit_rate, sig_can_bit_rate);
 
 

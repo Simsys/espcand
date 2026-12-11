@@ -20,7 +20,7 @@ use init::*;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-#[esp_hal_embassy::main]
+#[esp_hal::main]
 async fn main(spawner: Spawner) -> ! {
     let (
         runner,
@@ -38,16 +38,15 @@ async fn main(spawner: Spawner) -> ! {
 
     config.load(wifi_rx_channel).await;
 
-    spawner.spawn(wifi::connection(controller)).ok();
-    spawner.spawn(wifi::net_task(runner)).ok();
+    spawner.spawn(wifi::connection(controller).unwrap());
+    spawner.spawn(wifi::net_task(runner).unwrap());
     spawner
         .spawn(wifi::comm(
             stack,
             wifi_rx_channel,
             wifi_tx_channel,
             wifi_connection,
-        ))
-        .ok();
+        ).unwrap());
     spawner
         .spawn(can::comm(
             can,
@@ -55,8 +54,7 @@ async fn main(spawner: Spawner) -> ! {
             can_tx_channel,
             wifi_connection,
             sig_can_bit_rate,
-        ))
-        .ok();
+        ).unwrap());
 
     loop {
         let can_receive = async { can_rx_channel.receive().await };

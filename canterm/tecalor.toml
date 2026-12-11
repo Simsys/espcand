@@ -1,0 +1,88 @@
+# Byte offsets are zero-based. Missing CAN ID/prefix means unknown.
+# unsigned = false: signed 16-bit big endian; true: unsigned.
+
+[[parameter]]
+name = "Aussen IST"
+can_id = 0x180
+prefix = [0x60, 0x79, 0x0c]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Vorlauf IST"
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Puffer SOLL *"
+can_id = 0x301
+prefix = [0x30, 0x00, 0x02]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Ruecklauf SOLL *"
+can_id = 0x301
+prefix = [0xc0, 0x01, 0x04]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Ruecklauf IST"
+can_id = 0x180
+prefix = [0x60, 0x79, 0x16]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Warmwasser IST"
+can_id = 0x180
+prefix = [0x60, 0x79, 0x0e]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Warmwasser SOLL"
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Raum SOLL"
+can_id = 0x301
+prefix = [0xc0, 0x01, 0x12]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "Raum IST"
+can_id = 0x301
+prefix = [0xc0, 0x01, 0x11]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
