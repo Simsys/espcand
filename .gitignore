@@ -7,4 +7,4 @@ debug/
 
 **/*.pyc
 
-**/config.toml
+esp/.cargo/config.toml
