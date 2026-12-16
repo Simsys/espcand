@@ -12,6 +12,15 @@ pub use ser_deser::*;
 #[derive(Debug)]
 pub enum ComItem {
     CanBitRate(CanBitRate),     // Host  => Bridge <=> Flash    Adjust Can bit rate
+    CanDiagnostic(CanDiagnostic),
+    CanTiming(CanTiming),
+    CanTimingQuery,
+    CanTimingSave,
+    CanTimingRestore,
+    CanTimingDefault,
+    CanReset,
+    CanTimingStatus(CanTiming),
+    CanTimingSaved,
     ClearFilters,               // Host  => Bridge              Clear all Filters
     Echo,                       // Host <=> Bridge              Test TCP communicatiion
     End,                        //          Bridge <=> Flash    End of Data
@@ -25,10 +34,110 @@ pub enum ComItem {
     ShowFilters,                // Host  => Bridge              Show Filters 
 }
 
+/// Physical timing values (not register encodings), ESP32-C3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CanTiming {
+    pub prescaler: u16,
+    pub tseg1: u8,
+    pub tseg2: u8,
+    pub sjw: u8,
+    pub triple: bool,
+}
+
+impl CanTiming {
+    pub fn for_rate(rate: CanBitRate) -> Self {
+        let prescaler = match rate {
+            CanBitRate::B10k => 400, CanBitRate::B20k => 200,
+            CanBitRate::B50k => 80, CanBitRate::B100k => 40,
+            CanBitRate::B125k => 32, CanBitRate::B250k => 16,
+            CanBitRate::B500k => 8, CanBitRate::B1000k => 4,
+        };
+        Self { prescaler, tseg1: 15, tseg2: 4, sjw: 3, triple: false }
+    }
+
+    pub fn valid(self) -> bool {
+        // Conservative subset: even divisors up to 256, or multiples of 4
+        // up to 512 (extended prescaler on ESP32-C3).
+        self.prescaler >= 2 && self.prescaler <= 512
+            && (if self.prescaler <= 256 { self.prescaler % 2 == 0 } else { self.prescaler % 4 == 0 })
+            && (1..=16).contains(&self.tseg1)
+            && (1..=8).contains(&self.tseg2)
+            && (1..=4).contains(&self.sjw) && self.sjw <= self.tseg2
+            && (!self.triple || self.tseg1 >= 2)
+    }
+
+    fn parse(first: &[u8], deser: &mut impl DeSerialize) -> Result<Self, Error> {
+        fn number(s: &[u8]) -> Result<u16, Error> {
+            if s.is_empty() || !s.iter().all(u8::is_ascii_digit) { return Err(Error::ParseError); }
+            core::str::from_utf8(s).map_err(|_| Error::ParseError)?.parse().map_err(|_| Error::ParseError)
+        }
+        fn next(deser: &mut impl DeSerialize) -> Result<u8, Error> {
+            if deser.is_end() { return Err(Error::ParseError); }
+            let s = deser.get_slice()?;
+            u8::try_from(number(s.strip_prefix(b",").ok_or(Error::ParseError)?)?).map_err(|_| Error::ParseError)
+        }
+        let prescaler = number(first)?;
+        let tseg1 = next(deser)?;
+        let tseg2 = next(deser)?;
+        let sjw = next(deser)?;
+        let triple = match next(deser)? { 0 => false, 1 => true, _ => return Err(Error::ParseError) };
+        let timing = Self { prescaler, tseg1, tseg2, sjw, triple };
+        if timing.valid() { Ok(timing) } else { Err(Error::ParseError) }
+    }
+
+    fn serialize(&self, ser: &mut impl Serialize) -> Result<(), Error> {
+        for value in [self.prescaler, self.tseg1.into(), self.tseg2.into(), self.sjw.into(), self.triple as u16] {
+            ser.add_byte(b',')?;
+            ser.add_uint(value)?;
+        }
+        Ok(())
+    }
+}
+
+/// Bridge-to-host diagnostics; never accepted as commands.
+#[derive(Debug)]
+pub enum CanDiagnostic {
+    TxOk(u32),
+    TxError(u32, &'static str),
+    RxError(&'static str),
+    State(&'static str, u8, u8),
+    Counter(&'static str, u32),
+    Ecc(u32),
+}
+
+impl CanDiagnostic {
+    fn serialize(&self, ser: &mut impl Serialize) -> Result<(), Error> {
+        match *self {
+            Self::TxOk(id) => { ser.add_slice(b"$txok,")?; ser.add_uint_hex(id, 1)?; }
+            Self::TxError(id, reason) => { ser.add_slice(b"$txerr,")?; ser.add_uint_hex(id, 1)?; ser.add_byte(b',')?; ser.add_slice(reason.as_bytes())?; }
+            Self::RxError(reason) => { ser.add_slice(b"$rxerr,")?; ser.add_slice(reason.as_bytes())?; }
+            Self::State(state, tec, rec) => { ser.add_slice(b"$canstate,")?; ser.add_slice(state.as_bytes())?; ser.add_byte(b',')?; ser.add_uint(tec)?; ser.add_byte(b',')?; ser.add_uint(rec)?; }
+            Self::Ecc(capture) => { ser.add_slice(b"$canecc,")?; ser.add_uint(capture >> 16)?; ser.add_byte(b',')?; ser.add_uint_hex((capture >> 8) & 0xff, 2)?; ser.add_byte(b',')?; ser.add_uint_hex(capture & 0xff, 2)?; }
+            Self::Counter(name, count) => { ser.add_slice(b"$canerr,")?; ser.add_slice(name.as_bytes())?; ser.add_byte(b',')?; ser.add_uint(count)?; }
+        }
+        Ok(())
+    }
+}
+
 impl ComItem {
     pub fn deserialize(deser: &mut impl DeSerialize) -> Result<Self, Error> {
         let slice = deser.get_slice()?;
         let r = match slice {
+            b"$cantiming?" => ComItem::CanTimingQuery,
+            b"$canreset" => ComItem::CanReset,
+            b"$cantiming" => {
+                let mut first = [0u8; 8];
+                let field = deser.get_slice()?.strip_prefix(b",").ok_or(Error::ParseError)?;
+                if field.len() > first.len() { return Err(Error::ParseError); }
+                let len = field.len();
+                first[..len].copy_from_slice(field);
+                match &first[..len] {
+                    b"save" => ComItem::CanTimingSave,
+                    b"restore" => ComItem::CanTimingRestore,
+                    b"default" => ComItem::CanTimingDefault,
+                    value => ComItem::CanTiming(CanTiming::parse(value, deser)?),
+                }
+            }
             b"$canrate" => ComItem::CanBitRate(CanBitRate::deserialize(deser)?),
             b"$clearfilt" => ComItem::ClearFilters,
             b"$echo" => ComItem::Echo,
@@ -57,6 +166,17 @@ impl ComItem {
                 ser.add_slice(b"$canrate").unwrap();
                 can_bit_rate.serialize(&mut ser).unwrap();
             }
+            Self::CanTiming(t) | Self::CanTimingStatus(t) => {
+                ser.add_slice(if matches!(self, Self::CanTiming(_)) { b"$cantiming" } else { b"$cantiming!" }).unwrap();
+                t.serialize(&mut ser).unwrap();
+            }
+            Self::CanTimingQuery => ser.add_slice(b"$cantiming?").unwrap(),
+            Self::CanTimingSave => ser.add_slice(b"$cantiming,save").unwrap(),
+            Self::CanTimingRestore => ser.add_slice(b"$cantiming,restore").unwrap(),
+            Self::CanTimingDefault => ser.add_slice(b"$cantiming,default").unwrap(),
+            Self::CanReset => ser.add_slice(b"$canreset").unwrap(),
+            Self::CanTimingSaved => ser.add_slice(b"$cantiming,saved").unwrap(),
+            Self::CanDiagnostic(diagnostic) => diagnostic.serialize(&mut ser).unwrap(),
             Self::ClearFilters => ser.add_slice(b"$clearfilt").unwrap(),
             Self::Echo => ser.add_slice(b"$echo").unwrap(),
             Self::End => ser.add_slice(b"$end").unwrap(),
@@ -124,6 +244,18 @@ mod tests {
 
     extern crate std;
     use std::println;
+
+    #[test]
+    fn timing_commands() {
+        for input in [b"$cantiming,250,13,2,2,0\n".as_slice(), b"$cantiming?\n", b"$cantiming,save\n", b"$cantiming,restore\n", b"$cantiming,default\n", b"$canreset\n"] {
+            let mut d = DeSer::<50>::from_slice(input).unwrap();
+            assert_eq!(ComItem::deserialize(&mut d).unwrap().serialize().as_slice(), input);
+        }
+        for input in [b"$cantiming,0,13,2,2,0\n".as_slice(), b"$cantiming,250,13,2,3,0\n", b"$cantiming,250,13,2,2,2\n", b"$cantiming,250,13,2,2\n", b"$cantiming,250,13,2,2,0,1\n", b"$cantiming,99999999,13,2,2,0\n"] {
+            let mut d = DeSer::<50>::from_slice(input).unwrap();
+            assert!(ComItem::deserialize(&mut d).is_err());
+        }
+    }
 
     #[test]
     fn ok_com_item() {

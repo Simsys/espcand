@@ -279,7 +279,6 @@ mod tests {
     use super::*;
 
     extern crate std;
-    use core::u32;
     use std::println;
 
     #[test]

@@ -1,0 +1,6 @@
+# Local USB-CAN test only
+mark,Test start
+fts,123,7,11223344556677
+wait,1000
+pause,Check receiver
+mark,Test end

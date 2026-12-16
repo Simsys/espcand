@@ -30,7 +30,7 @@ pub fn init() -> (
     &'static ComChannel,
     &'static ComChannel,
     &'static Signal<CriticalSectionRawMutex, bool>,
-    &'static Signal<CriticalSectionRawMutex, CanBitRate>,
+    &'static Signal<CriticalSectionRawMutex, CanTiming>,
     Config,
 ) {
     esp_println::logger::init_logger_from_env();
@@ -77,7 +77,7 @@ pub fn init() -> (
     let wifi_connection = &SIGNAL_CONN;
     wifi_connection.signal(false);
 
-    static SIGNAL_CAN_BIT_RATE: Signal<CriticalSectionRawMutex, CanBitRate> = Signal::new();
+    static SIGNAL_CAN_BIT_RATE: Signal<CriticalSectionRawMutex, CanTiming> = Signal::new();
     let sig_can_bit_rate = &SIGNAL_CAN_BIT_RATE;
 
     let flash = FlashStorage::new(peripherals.FLASH);

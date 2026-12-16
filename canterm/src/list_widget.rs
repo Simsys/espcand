@@ -50,7 +50,7 @@ impl<const CAP: usize> ListWidget<CAP> {
                         item = item.blue();
                     }
                 }
-                if s.len() >= 7 && &s.as_bytes()[..7] == b"=> $err" {
+                if ["=> $err", "=> $txerr,", "=> $rxerr,", "=> $canerr,", "=> $canecc,", "=> $canstate,busoff,", "=> $canstate,passive,"].iter().any(|prefix| s.starts_with(*prefix)) {
                     item = item.red();
                 }
                 item
@@ -75,6 +75,8 @@ pub struct ListWidgets<const CAP: usize> {
     pending: Vec<u8>,
     log: Option<File>,
     pub tecalor: Tecalor,
+    pub elster: crate::elster_table::ElsterTable,
+    show_elster: bool,
 }
 
 impl<const CAP: usize> Default for ListWidgets<CAP> {
@@ -85,11 +87,18 @@ impl<const CAP: usize> Default for ListWidgets<CAP> {
             pending: Vec::new(),
             log: None,
             tecalor: Tecalor::default(),
+            elster: Default::default(),
+            show_elster: false,
         }
     }
 }
 
 impl<const CAP: usize> ListWidgets<CAP> {
+    pub fn toggle_elster(&mut self) {
+        self.show_elster = !self.show_elster;
+        self.cmd_widget.add_item(format!("<Elster display: {}>", self.show_elster));
+    }
+
     pub fn cmd(&mut self) -> &mut ListWidget<CAP> {
         &mut self.cmd_widget
     }
@@ -115,7 +124,30 @@ impl<const CAP: usize> ListWidgets<CAP> {
         self.tecalor.reset();
     }
 
-    pub fn receive(&mut self, buf: &[u8]) -> io::Result<()> {
+    pub fn log_event(&mut self, line: &str) -> io::Result<()> {
+        if let Some(log) = &mut self.log {
+            let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
+            if let Err(err) = writeln!(log, "{}.{:03},{line}", timestamp.as_secs(), timestamp.subsec_millis()) {
+                self.log = None;
+                self.cmd_widget.add_item(format!("<Logging stopped: {err}>"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn replay_line(&mut self, line: &str) -> io::Result<()> {
+        if let Some(tx) = line.strip_prefix("TX,") {
+            self.cmd_widget.add_item(format!("<= {tx}"));
+        } else {
+            let mut bytes = line.as_bytes().to_vec();
+            bytes.push(b'\n');
+            self.receive(&bytes)?;
+        }
+        Ok(())
+    }
+
+    pub fn receive(&mut self, buf: &[u8]) -> io::Result<Vec<String>> {
+        let mut events = Vec::new();
         for &byte in buf {
             if byte != b'\n' {
                 self.pending.push(byte);
@@ -124,21 +156,19 @@ impl<const CAP: usize> ListWidgets<CAP> {
             let line = String::from_utf8_lossy(&self.pending).into_owned();
             self.pending.clear();
             let line = line.trim_end_matches('\r');
+            self.log_event(line)?;
+            events.push(line.to_owned());
             if line.starts_with("$rf,") {
-                if let Some(log) = &mut self.log {
-                    let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
-                    if let Err(err) = writeln!(log, "{}.{:03},{line}", timestamp.as_secs(), timestamp.subsec_millis()) {
-                        self.log = None;
-                        self.cmd_widget.add_item(format!("<Logging stopped: {err}>"));
-                    }
-                }
                 self.tecalor.receive(line);
-                self.can_widget.add_item(line.to_owned());
+                let display = if self.show_elster {
+                    self.elster.describe(line).map(|d| format!("$rf {d}")).unwrap_or_else(|| line.to_owned())
+                } else { line.to_owned() };
+                self.can_widget.add_item(display);
             } else {
                 self.cmd_widget.add_item(format!("=> {line}"));
             }
         }
-        Ok(())
+        Ok(events)
     }
 }
 

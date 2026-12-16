@@ -68,7 +68,7 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Raum SOLL"
+name = "Raum SOLL eff."
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x12]
 offset = 3
@@ -86,3 +86,77 @@ unsigned = false
 scale = 0.1
 unit = "°C"
 invalid = 0x8000
+
+# Status: Verdichter and Ladepumpe confirmed on this installation.
+# Other interpretations marked ? remain provisional.
+# bool/hex use unsigned raw values; mask is applied after invalid check.
+# bool displays EIN if any selected bit is set.
+[[parameter]]
+name = "Ladepumpe"
+can_id = 0x180
+prefix = [0x60, 0x79, 0x53]
+format = "bool"
+mask = 0x0100
+
+[[parameter]]
+name = "WW-Anforderung?"
+can_id = 0x180
+prefix = [0x60, 0x79, 0x5e]
+format = "bool"
+mask = 0x0100
+
+[[parameter]]
+name = "Verdichter"
+can_id = 0x601
+prefix = [0x60, 0x01, 0x52]
+format = "bool"
+mask = 0x0100
+
+[[parameter]]
+name = "Relaisstatus"
+can_id = 0x180
+prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
+offset = 5
+format = "hex"
+
+[[parameter]]
+name = "WW-Ladung Bit4?"
+can_id = 0x180
+prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
+offset = 5
+format = "bool"
+mask = 0x0010
+
+# FEK 0x0075 = FEUCHTE in the general Elster table.
+# Relative humidity and scaling have not been independently verified.
+[[parameter]]
+name = "Raumfeuchte?"
+can_id = 0x301
+prefix = [0xc0, 0x01, 0x75]
+scale = 0.1
+unit = "%"
+invalid = 0x8000
+
+# Observed 0x01 reduced / 0x02 day; not the selected Auto/Manual mode.
+# Elster 0x0058 is named MISCHER_ZU in the general table.
+[[parameter]]
+name = "Heizstatus FEK?"
+can_id = 0x301
+prefix = [0xc0, 0x01, 0x58]
+format = "hex"
+
+# Elster 0x006e = HEIZKREIS_STATUS_PROGSTELL.
+[[parameter]]
+name = "Zeitprogramm?"
+can_id = 0x301
+prefix = [0x30, 0x00, 0x6e]
+format = "hex"
+
+# Candidate heating enable flag, not proof of compressor operation.
+[[parameter]]
+name = "Heizfreigabe?"
+can_id = 0x180
+prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
+offset = 5
+format = "bool"
+mask = 0x0020

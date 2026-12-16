@@ -1,5 +1,6 @@
-ip = "192.168.178.170:1234"
+ip = "192.168.178.42:1234"
 
 [commands]
 generic = { help = "Receive generic datagrams", cmds = ["$pfilt,0,1**_****_****"] }
 specific = { help = "Receive specific datagrams", cmds = ["$pfilt,0,0**_****_****"] }
+tsend = { help = "Test telegram to send", cmds = ["$fts,680,7,6101fa00050000"] }
