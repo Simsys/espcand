@@ -14,6 +14,15 @@ enum Kind { EtDefault, EtDecVal, EtCentVal, EtMilVal, EtByte, EtBool, EtLittleBo
 struct Table { parameter: Vec<Entry> }
 #[derive(Debug, Default)]
 pub struct ElsterTable { entries: HashMap<u16, Entry> }
+fn device_name(id: u16) -> &'static str {
+    match id {
+        0x180 => "WPM",
+        0x301 => "FEK",
+        0x601 => "IWS",
+        0x680 => "ESP",
+        _ => "???",
+    }
+}
 impl ElsterTable {
     pub fn from_toml(source: &str) -> Result<Self, toml::de::Error> {
         let table: Table = toml::from_str(source)?;
@@ -24,13 +33,15 @@ impl ElsterTable {
     pub fn describe(&self, line: &str) -> Option<String> {
         let t = decode_line(line)?;
         let receiver = t.receiver.map(|v| format!("{v:03X}")).unwrap_or_else(|| "*".into());
+        let sender_name = device_name(t.sender);
+        let receiver_name = t.receiver.map(device_name).unwrap_or("ALL");
         let entry = self.entries.get(&t.index);
         let name = entry.map(|e| e.name.as_str()).unwrap_or("unknown");
         let value = if t.command == 1 { "READ".into() } else if let Some(v) = t.value {
             let decoded = entry.map(|e| e.kind.format(v)).unwrap_or_else(|| "?".into());
             format!("{decoded} [0x{v:04X}]")
         } else { "no value".into() };
-        Some(format!("{:03X}>{receiver} c{:X} {:04X} {name} {value}", t.sender,t.command,t.index))
+        Some(format!("{sender_name}>{receiver_name} [{:03X}>{receiver}] c{:X} {:04X} {name} {value}", t.sender,t.command,t.index))
     }
 }
 pub(crate) fn decode_line(line: &str) -> Option<Telegram> {
@@ -78,6 +89,16 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_addresses() {
+        let t = ElsterTable::from_toml(include_str!("../elster.toml")).unwrap();
+        assert_eq!(t.describe("$rf,301,7,c0010401230000").unwrap(),
+            "FEK>IWS [301>601] c0 0004 VORLAUFSOLLTEMP 29.1 [0x0123]");
+        assert!(t.describe("$rf,680,7,6101fa00050000").unwrap().starts_with("ESP>FEK [680>301] "));
+        assert!(t.describe("$rf,480,7,30000401230000").unwrap().starts_with("???>WPM [480>180] "));
+        assert!(t.describe("$rf,301,7,80000401230000").unwrap().starts_with("FEK>??? [301>400] "));
+        assert!(t.describe("$rf,180,7,60791601050000").unwrap().starts_with("WPM>ALL [180>*] "));
+    }
     #[test] fn table_and_frames() {
         let t = ElsterTable::from_toml(include_str!("../elster.toml")).unwrap();
         assert_eq!(t.entries.len(), 3609);

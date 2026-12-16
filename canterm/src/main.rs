@@ -1,4 +1,5 @@
 mod config;
+mod help;
 mod input_widget;
 mod interpret;
 mod list_widget;
@@ -49,6 +50,7 @@ struct App {
     replay: Option<Replay>,
     offline: bool,
     scanner: Option<Scanner>,
+    help: help::Help,
 }
 
 impl App {
@@ -66,6 +68,7 @@ impl App {
             replay: None,
             offline: false,
             scanner: None,
+            help: help::Help::default(),
         }
     }
 
@@ -234,7 +237,7 @@ impl App {
                     self.widgets.cmd().add_item(message);
                 } else {
                     if input == "help" {
-                        self.widgets.cmd().add_item("log start <file> / log stop / script,<file> / replay,<file>[,<speed>] / scan,<target>[,table|,<first>,<last>] / F6 pause / F7 abort".to_owned());
+                        self.widgets.cmd().add_item("F1: full command reference / configured macros:".to_owned());
                     }
                     let commands = interpret(input, &config);
                     if scripted && commands.len() != 1 {
@@ -312,6 +315,12 @@ impl App {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     self.should_exit = false;
+                    if key.code == KeyCode::F(1) { self.help.toggle(); return Ok(()); }
+                    if self.help.open && !matches!(key.code, KeyCode::F(6) | KeyCode::F(7)) {
+                        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) { self.should_exit = true; }
+                        else { self.help.key(key.code); }
+                        return Ok(());
+                    }
                     match key.code {
                         KeyCode::F(8) => self.widgets.toggle_elster(),
                         KeyCode::F(6) => {
@@ -349,6 +358,7 @@ impl App {
     }
 
     fn render(&mut self, frame: &mut Frame) {
+        if self.help.open { self.help.render(frame); return; }
         let outer = Layout::vertical([Constraint::Fill(2), Constraint::Fill(1), Constraint::Length(3)]).split(frame.area());
         let top = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(outer[0]);
         let can_rf_area = top[0];

@@ -12,14 +12,6 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Vorlauf IST"
-offset = 3
-unsigned = false
-scale = 0.1
-unit = "°C"
-invalid = 0x8000
-
-[[parameter]]
 name = "Puffer SOLL *"
 can_id = 0x301
 prefix = [0x30, 0x00, 0x02]
@@ -30,7 +22,7 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Ruecklauf SOLL *"
+name = "Vorlauf SOLL"
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x04]
 offset = 3
