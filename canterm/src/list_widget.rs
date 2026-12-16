@@ -165,7 +165,18 @@ impl<const CAP: usize> ListWidgets<CAP> {
                 } else { line.to_owned() };
                 self.can_widget.add_item(display);
             } else {
-                self.cmd_widget.add_item(format!("=> {line}"));
+                let description = match line {
+                    "$config!,current" => "Current configuration:",
+                    "$config!,saved" => "Saved configuration (flash):",
+                    "$config!,unchanged" => "Unsaved changes: NO",
+                    "$config!,unsaved" => "Unsaved changes: YES",
+                    "$config!,no_valid_saved_config" => "No valid saved configuration",
+                    "$config!,flash_read_error" => "Flash read error; comparison unavailable",
+                    "$config!,save_ok" => "Configuration saved and verified",
+                    "$config!,end" => "End of configuration",
+                    _ => line,
+                };
+                self.cmd_widget.add_item(format!("=> {description}"));
             }
         }
         Ok(events)

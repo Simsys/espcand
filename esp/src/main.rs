@@ -80,18 +80,33 @@ async fn main(spawner: Spawner) -> ! {
                         wifi_tx_channel.send(ComItem::CanTimingStatus(config.timing())).await;
                     }
                     ComItem::CanTimingQuery => wifi_tx_channel.send(ComItem::CanTimingStatus(config.timing())).await,
-                    ComItem::CanTimingRestore | ComItem::CanTimingDefault | ComItem::CanReset => {
+                    ComItem::CanTimingDefault | ComItem::CanReset => {
                         let t = match com_item {
-                            ComItem::CanTimingRestore => config.saved_timing(),
                             ComItem::CanTimingDefault => config.default_timing(),
                             _ => config.timing(),
                         };
                         config.set_timing(t).await;
                         wifi_tx_channel.send(ComItem::CanTimingStatus(config.timing())).await;
                     }
-                    ComItem::CanTimingSave => {
-                        let reply = match config.save_timing() { Ok(()) => ComItem::CanTimingSaved, Err(e) => ComItem::Error(e) };
-                        wifi_tx_channel.send(reply).await;
+                    ComItem::ConfigQuery | ComItem::SavedConfigQuery => {
+                        let current = config.snapshot();
+                        let saved = config.read_saved();
+                        let query_current = matches!(com_item, ComItem::ConfigQuery);
+                        let status = match &saved {
+                            Ok(s) if *s == current => "unchanged",
+                            Ok(_) => "unsaved",
+                            Err(corelib::Error::FlashStorageError) => "flash_read_error",
+                            Err(_) => "no_valid_saved_config",
+                        };
+                        let snapshot = if query_current { Some(&current) } else { saved.as_ref().ok() };
+                        wifi_tx_channel.send(ComItem::ConfigStatus(if query_current { "current" } else { "saved" })).await;
+                        if let Some(s) = snapshot {
+                            wifi_tx_channel.send(ComItem::CanTimingStatus(s.timing)).await;
+                            for f in &s.positive { wifi_tx_channel.send(ComItem::PFilter(*f)).await; }
+                            for f in &s.negative { wifi_tx_channel.send(ComItem::NFilter(*f)).await; }
+                        }
+                        wifi_tx_channel.send(ComItem::ConfigStatus(status)).await;
+                        wifi_tx_channel.send(ComItem::ConfigStatus("end")).await;
                     }
                     ComItem::ClearFilters => {
                         config.pfilters().clear();
@@ -107,7 +122,10 @@ async fn main(spawner: Spawner) -> ! {
                         Ok(()) => (),
                         Err(error) => wifi_tx_channel.send(ComItem::Error(error)).await,
                     },
-                    ComItem::Save => { if let Err(e) = config.save() { wifi_tx_channel.send(ComItem::Error(e)).await; } },
+                    ComItem::Save => {
+                        let reply = match config.save() { Ok(()) => ComItem::ConfigStatus("save_ok"), Err(e) => ComItem::Error(e) };
+                        wifi_tx_channel.send(reply).await;
+                    },
                     ComItem::ShowFilters => {
                         for nfilter in config.nfilters().get_vec_ref() {
                             wifi_tx_channel.send(ComItem::NFilter(*nfilter)).await;
@@ -119,7 +137,7 @@ async fn main(spawner: Spawner) -> ! {
                         }
                     }
                     // these ComItems are not accepted from wifi
-                    ComItem::CanTimingStatus(_) | ComItem::CanTimingSaved | ComItem::CanDiagnostic(_) | ComItem::End | ComItem::Magic(_) | ComItem::ReceivedFrame(_) => (),
+                    ComItem::CanTimingStatus(_) | ComItem::ConfigStatus(_) | ComItem::CanDiagnostic(_) | ComItem::End | ComItem::Magic(_) | ComItem::ReceivedFrame(_) => (),
                 }
             }
         };

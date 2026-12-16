@@ -41,11 +41,9 @@ Standard-IDs: 0 bis 0x7FF; Extended-IDs: 0 bis 0x1FFFFFFF. Nur gültige IDs und 
 | `canrate,B20K` | Vordefiniertes Timing für 20 kbit/s aktivieren. |
 | `cantiming?` | Aktuell wirksames Timing abfragen. |
 | `cantiming,250,13,2,2,0` | Individuelles Timing unmittelbar aktivieren. |
-| `cantiming,save` | Aktuelles Timing und aktuelle Filter dauerhaft im Flash speichern. |
-| `cantiming,restore` | Zuletzt gespeichertes Timing aktivieren; Filter bleiben unverändert. |
 | `cantiming,default` | Firmware-Standardtiming aktivieren; Flash bleibt unverändert. |
 | `canreset` | CAN-Controller mit dem aktuellen Timing neu initialisieren. Kein beabsichtigter ESP32-Neustart. |
-| `save` | Filter und gespeichertes Timing sichern; nach `canrate` auch das dadurch neu gewählte Timing übernehmen. |
+| `save` | Gesamte aktuelle Laufzeitkonfiguration (Timing und Filter) sichern und rücklesen. |
 
 Zulässige Baudraten für `canrate`: `B10K`, `B20K`, `B50K`, `B100K`, `B125K`, `B250K`, `B500K`, `B1000K` (Großschreibung beachten).
 
@@ -77,13 +75,13 @@ Bei 80 MHz TWAI-Takt und physischen Timing-Werten gilt:
 | Bisheriges Timing, 80 % Sample Point | `cantiming,200,15,4,3,0` |
 | Experimentelles Timing, 87,5 % Sample Point | `cantiming,250,13,2,2,0` |
 
-Antwortbeispiele: `$cantiming!,250,13,2,2,0` (aktives Timing), `$cantiming,saved` (Speicherung erfolgreich). Ungültige Eingaben können `$err,ParseError` auslösen.
+Antwortbeispiele: `$cantiming!,250,13,2,2,0` (Timing; bei Konfigurationsabfragen gemäß vorangehendem current/saved-Marker), `$config!,save_ok` (Speicherung erfolgreich). Ungültige Eingaben können `$err,ParseError` auslösen.
 
 ### Speicherung und Neustart
 
 Nach einem Neustart gilt das zuletzt gespeicherte Timing; ohne gültige gespeicherte Konfiguration das Firmware-Standardtiming. Bei älteren Flash-Konfigurationen wird das Timing aus der gespeicherten Baudrate abgeleitet. `cantiming,default` verwendet die beim Firmware-Build vorgegebene Baudrate. Es gibt keine automatische Rückkehr bei ausbleibendem CAN-Empfang.
 
-Wichtig: Ein individuelles `cantiming,...` wird durch das allgemeine `save` nicht übernommen; hierfür `cantiming,save` verwenden. Das ältere Kommando `canrate` mit anschließendem `save` bleibt unterstützt. Die Timing-Speicherung sichert auch die aktuellen Filter.
+Nur `save` schreibt ins Flash. `config?` zeigt die aktuelle Konfiguration und den Vergleich mit Flash; `config,saved?` liest die gespeicherte Konfiguration direkt aus dem Flash. Die früheren Timing-Speicher- und Restore-Befehle entfallen. Details: [ESP-Konfiguration](ESP-Konfiguration.md).
 
 ## 4. Empfangsfilter
 
@@ -93,7 +91,7 @@ Wichtig: Ein individuelles `cantiming,...` wird durch das allgemeine `save` nich
 | `clearfilt` | Alle Positiv- und Negativfilter löschen. |
 | `pfilt,<ms>,<Maske>` | Positivfilter hinzufügen; Mindestabstand je ID in Millisekunden. 0 = keine zeitliche Begrenzung. |
 | `nfilt,<Maske>` | Negativfilter hinzufügen; passende IDs von der Weiterleitung ausschließen. |
-| `save` | Aktuelle Filter dauerhaft speichern. |
+| `save` | Gesamte aktuelle Konfiguration einschließlich Filter und Timing dauerhaft speichern. |
 
 Masken: 11 Bits für Standard-IDs oder 29 Bits für Extended-IDs. `0` und `1` müssen übereinstimmen, `*` ist beliebig, `_` dient nur der Lesbarkeit. Maximal zehn Filter je Typ. Zeitbegrenzte Positivfilter verwalten bis zu 16 unterschiedliche IDs je Filter; weitere IDs können verworfen werden.
 
@@ -140,7 +138,7 @@ Zeitstempel: Unix-Zeit in Sekunden mit drei Nachkommastellen, gemessen beim Empf
 | `$canstate,recovering,255,0` | Bus-Off-Recovery eingeleitet. |
 | `$canerr,bit,17` | Geänderter Fehlerzähler, hier 17 Bitfehler. |
 | `$cantiming!,200,15,4,3,0` | Aktuelle Timing-Konfiguration. |
-| `$cantiming,saved` | Timing erfolgreich gespeichert. |
+| `$config!,save_ok` | Gesamte Konfiguration erfolgreich gespeichert und rückgelesen. |
 | `$err,ParseError` | Ungültiges Kommando oder Parameter. |
 | `$err,FlashStorageError` | Fehler beim Schreiben in den Flash. |
 | `$err,BufIsFull` | Puffer bzw. Filterliste voll. |
@@ -177,7 +175,7 @@ cantiming,250,13,2,2,0
 cantiming?
 ```
 
-Zunächst passiven Empfang und Diagnosemeldungen prüfen. Bei Problemen `cantiming,restore` verwenden. Erst nach erfolgreichem Test `cantiming,save` ausführen. Abschließend `log stop`.
+Zunächst passiven Empfang und Diagnosemeldungen prüfen. Bei Problemen das zuvor notierte Timing erneut einstellen oder den ESP neu starten. Erst nach erfolgreichem Test `save` ausführen. Abschließend `log stop`.
 
 ## Quellen und Prüfstand
 

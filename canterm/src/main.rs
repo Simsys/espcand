@@ -6,6 +6,8 @@ mod tecalor;
 mod script;
 mod elster_table;
 mod replay;
+mod scanner;
+use scanner::Scanner;
 use replay::Replay;
 use script::{Script, Step};
 use std::time::Instant;
@@ -46,6 +48,7 @@ struct App {
     script: Option<Script>,
     replay: Option<Replay>,
     offline: bool,
+    scanner: Option<Scanner>,
 }
 
 impl App {
@@ -62,6 +65,7 @@ impl App {
             script: None,
             replay: None,
             offline: false,
+            scanner: None,
         }
     }
 
@@ -76,6 +80,11 @@ impl App {
         Ok(())
     }
 
+    fn stop_scan(&mut self, reason: &str) {
+        if let Some(s) = self.scanner.take() {
+            self.widgets.cmd().add_item(format!("<Scan {reason}: {} — {}>",s.progress(),s.path));
+        }
+    }
     fn get_input(&mut self) -> String {
         let r = self.input.clone();
         self.input.clear();
@@ -114,6 +123,7 @@ impl App {
                         Some(Ok(0)) | Some(Err(_)) => {
                             stream = None;
                             self.abort_script("Aborted: disconnected")?;
+                            self.stop_scan("disconnected");
                             self.widgets.log_event("INFO,Disconnected")?;
                             self.widgets.reset_receive();
                             self.widgets.cmd().add_item("<Disconnected>".to_owned());
@@ -121,8 +131,10 @@ impl App {
                         }
                         Some(Ok(n)) => {
                             for line in self.widgets.receive(&buf[..n])? {
+                                if let Some(s) = self.scanner.as_mut() { s.receive(&line); }
                                 if line.starts_with("$txerr,") || line.starts_with("$err,") || line.starts_with("$canstate,busoff,") {
                                     self.abort_script(&format!("Aborted: {line}"))?;
+                                    self.stop_scan(&line);
                                 } else if let Some(id) = line.strip_prefix("$txok,").and_then(|s| u32::from_str_radix(s, 16).ok()) {
                                     if let Some(script) = self.script.as_mut() {
                                         if script.awaiting.is_some_and(|(expected, _)| expected == id) { script.awaiting = None; }
@@ -138,7 +150,20 @@ impl App {
 
                 self.handle_events()?;
                 let mut input = self.get_input();
-                if let Some(spec) = input.strip_prefix("replay,") {
+                if let Some(spec) = input.strip_prefix("scan,") {
+                    if self.offline || stream.is_none() || self.script.is_some() || self.scanner.is_some() {
+                        self.widgets.cmd().add_item("<Scan requires idle live connection>".into());
+                    } else {
+                        match Scanner::start(spec, &self.widgets.elster) {
+                            Ok(s) => { self.widgets.cmd().add_item(format!("<Scan started: {}>",s.path)); self.scanner=Some(s); }
+                            Err(e) => self.widgets.cmd().add_item(format!("<Scan error: {e}>")),
+                        }
+                    }
+                    input.clear();
+                } else if self.scanner.is_some() && !input.is_empty() {
+                    self.widgets.cmd().add_item("<Commands disabled during scan; F7 stops>".into());
+                    input.clear();
+                } else if let Some(spec) = input.strip_prefix("replay,") {
                     let (path, speed) = match spec.rsplit_once(',') {
                         Some((path, speed)) => (path, speed.trim().parse::<f64>()),
                         None => (spec, Ok(1.0)),
@@ -209,7 +234,7 @@ impl App {
                     self.widgets.cmd().add_item(message);
                 } else {
                     if input == "help" {
-                        self.widgets.cmd().add_item("log start <file> / log stop / script,<file> / replay,<file>[,<speed>] / F6 pause / F7 abort".to_owned());
+                        self.widgets.cmd().add_item("log start <file> / log stop / script,<file> / replay,<file>[,<speed>] / scan,<target>[,table|,<first>,<last>] / F6 pause / F7 abort".to_owned());
                     }
                     let commands = interpret(input, &config);
                     if scripted && commands.len() != 1 {
@@ -247,6 +272,24 @@ impl App {
                         }
                     }
                 }
+                if self.should_exit { self.stop_scan("exited"); break; }
+                if let Some(s) = self.scanner.as_mut() {
+                    match s.tick(Instant::now(), &self.widgets.elster) {
+                        Ok(Some(cmd)) => {
+                            self.widgets.log_event(&format!("TX,{}",cmd.trim_end()))?;
+                            if let Some(socket) = stream.as_mut() {
+                                let result = socket.write_all(cmd.as_bytes()).or(async {
+                                    Timer::after(Duration::from_secs(1)).await;
+                                    Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Write timeout"))
+                                }).await;
+                                if result.is_err() { stream=None; self.stop_scan("write failed"); self.widgets.reset_receive(); retry_at=Instant::now()+Duration::from_secs(1); }
+                                else { self.widgets.cmd().add_item(format!("<= {}",cmd.trim_end())); }
+                            } else { self.stop_scan("disconnected"); }
+                        }
+                        Ok(None) => { if s.finished() { self.stop_scan("finished"); } }
+                        Err(e) => self.stop_scan(&e),
+                    }
+                }
                 if let Some(r) = self.replay.as_mut() {
                     for _ in 0..512 {
                         let Some(line) = r.next_due() else { break; };
@@ -272,7 +315,10 @@ impl App {
                     match key.code {
                         KeyCode::F(8) => self.widgets.toggle_elster(),
                         KeyCode::F(6) => {
-                            if let Some(r) = self.replay.as_mut() {
+                            if let Some(s) = self.scanner.as_mut() {
+                                s.paused = !s.paused;
+                                self.widgets.cmd().add_item(format!("<Scan {}: {}>",if s.paused {"paused"} else {"resumed"},s.progress()));
+                            } else if let Some(r) = self.replay.as_mut() {
                                 let paused = r.toggle_pause();
                                 self.widgets.cmd().add_item(format!("<Replay {}>", if paused { "paused" } else { "resumed" }));
                             } else if let Some(s) = self.script.as_mut() {
@@ -282,7 +328,7 @@ impl App {
                             }
                         }
                         KeyCode::F(7) => {
-                            if self.replay.take().is_some() {
+                            if self.scanner.is_some() { self.stop_scan("aborted"); } else if self.replay.take().is_some() {
                                 self.widgets.cmd().add_item("<Replay stopped; offline>".into());
                             } else { self.abort_script("Aborted by user")?; }
                         },

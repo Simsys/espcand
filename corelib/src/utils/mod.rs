@@ -15,12 +15,12 @@ pub enum ComItem {
     CanDiagnostic(CanDiagnostic),
     CanTiming(CanTiming),
     CanTimingQuery,
-    CanTimingSave,
-    CanTimingRestore,
+    ConfigQuery,
+    SavedConfigQuery,
     CanTimingDefault,
     CanReset,
     CanTimingStatus(CanTiming),
-    CanTimingSaved,
+    ConfigStatus(&'static str),
     ClearFilters,               // Host  => Bridge              Clear all Filters
     Echo,                       // Host <=> Bridge              Test TCP communicatiion
     End,                        //          Bridge <=> Flash    End of Data
@@ -132,8 +132,6 @@ impl ComItem {
                 let len = field.len();
                 first[..len].copy_from_slice(field);
                 match &first[..len] {
-                    b"save" => ComItem::CanTimingSave,
-                    b"restore" => ComItem::CanTimingRestore,
                     b"default" => ComItem::CanTimingDefault,
                     value => ComItem::CanTiming(CanTiming::parse(value, deser)?),
                 }
@@ -149,6 +147,11 @@ impl ComItem {
             b"$pfilt" => ComItem::PFilter(PrePFilter::deserialize(deser)?),
             b"$rf" => ComItem::ReceivedFrame(CanFrame::deserialize(deser)?),
             b"$save" => ComItem::Save,
+            b"$config?" => ComItem::ConfigQuery,
+            b"$config" => {
+                if deser.get_slice()? != b",saved?" { return Err(Error::ParseError); }
+                ComItem::SavedConfigQuery
+            },
             b"$filt?" => ComItem::ShowFilters,
             _ => return Err(Error::ParseError),
         };
@@ -171,11 +174,14 @@ impl ComItem {
                 t.serialize(&mut ser).unwrap();
             }
             Self::CanTimingQuery => ser.add_slice(b"$cantiming?").unwrap(),
-            Self::CanTimingSave => ser.add_slice(b"$cantiming,save").unwrap(),
-            Self::CanTimingRestore => ser.add_slice(b"$cantiming,restore").unwrap(),
+            Self::ConfigQuery => ser.add_slice(b"$config?").unwrap(),
+            Self::SavedConfigQuery => ser.add_slice(b"$config,saved?").unwrap(),
             Self::CanTimingDefault => ser.add_slice(b"$cantiming,default").unwrap(),
             Self::CanReset => ser.add_slice(b"$canreset").unwrap(),
-            Self::CanTimingSaved => ser.add_slice(b"$cantiming,saved").unwrap(),
+            Self::ConfigStatus(status) => {
+                ser.add_slice(b"$config!,").unwrap();
+                ser.add_slice(status.as_bytes()).unwrap();
+            },
             Self::CanDiagnostic(diagnostic) => diagnostic.serialize(&mut ser).unwrap(),
             Self::ClearFilters => ser.add_slice(b"$clearfilt").unwrap(),
             Self::Echo => ser.add_slice(b"$echo").unwrap(),
@@ -247,11 +253,11 @@ mod tests {
 
     #[test]
     fn timing_commands() {
-        for input in [b"$cantiming,250,13,2,2,0\n".as_slice(), b"$cantiming?\n", b"$cantiming,save\n", b"$cantiming,restore\n", b"$cantiming,default\n", b"$canreset\n"] {
+        for input in [b"$cantiming,250,13,2,2,0\n".as_slice(), b"$cantiming?\n", b"$config?\n", b"$config,saved?\n", b"$save\n", b"$cantiming,default\n", b"$canreset\n"] {
             let mut d = DeSer::<50>::from_slice(input).unwrap();
             assert_eq!(ComItem::deserialize(&mut d).unwrap().serialize().as_slice(), input);
         }
-        for input in [b"$cantiming,0,13,2,2,0\n".as_slice(), b"$cantiming,250,13,2,3,0\n", b"$cantiming,250,13,2,2,2\n", b"$cantiming,250,13,2,2\n", b"$cantiming,250,13,2,2,0,1\n", b"$cantiming,99999999,13,2,2,0\n"] {
+        for input in [b"$cantiming,0,13,2,2,0\n".as_slice(), b"$cantiming,250,13,2,3,0\n", b"$cantiming,250,13,2,2,2\n", b"$cantiming,250,13,2,2\n", b"$cantiming,250,13,2,2,0,1\n", b"$cantiming,99999999,13,2,2,0\n", b"$cantiming,save\n", b"$cantiming,restore\n", b"$config,other?\n"] {
             let mut d = DeSer::<50>::from_slice(input).unwrap();
             assert!(ComItem::deserialize(&mut d).is_err());
         }

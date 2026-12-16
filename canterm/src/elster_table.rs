@@ -22,15 +22,7 @@ impl ElsterTable {
         Ok(Self { entries })
     }
     pub fn describe(&self, line: &str) -> Option<String> {
-        let mut fields = line.split(',');
-        if fields.next()? != "$rf" { return None; }
-        let id = u16::from_str_radix(fields.next()?, 16).ok()?;
-        let dlc = usize::from_str_radix(fields.next()?, 16).ok()?;
-        let data = fields.next()?;
-        if fields.next().is_some() || !(3..=7).contains(&dlc) || data.len() != 2*dlc || !data.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
-        let mut bytes = [0; 7];
-        for (i, b) in bytes[..dlc].iter_mut().enumerate() { *b = u8::from_str_radix(&data[2*i..2*i+2],16).ok()?; }
-        let t = Telegram::decode(id, &bytes[..dlc])?;
+        let t = decode_line(line)?;
         let receiver = t.receiver.map(|v| format!("{v:03X}")).unwrap_or_else(|| "*".into());
         let entry = self.entries.get(&t.index);
         let name = entry.map(|e| e.name.as_str()).unwrap_or("unknown");
@@ -39,6 +31,24 @@ impl ElsterTable {
             format!("{decoded} [0x{v:04X}]")
         } else { "no value".into() };
         Some(format!("{:03X}>{receiver} c{:X} {:04X} {name} {value}", t.sender,t.command,t.index))
+    }
+}
+pub(crate) fn decode_line(line: &str) -> Option<Telegram> {
+        let mut fields = line.split(',');
+        if fields.next()? != "$rf" { return None; }
+        let id = u16::from_str_radix(fields.next()?, 16).ok()?;
+        let dlc = usize::from_str_radix(fields.next()?, 16).ok()?;
+        let data = fields.next()?;
+        if fields.next().is_some() || !(3..=7).contains(&dlc) || data.len() != 2*dlc || !data.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+        let mut bytes = [0; 7];
+        for (i, b) in bytes[..dlc].iter_mut().enumerate() { *b = u8::from_str_radix(&data[2*i..2*i+2],16).ok()?; }
+        Telegram::decode(id, &bytes[..dlc])
+}
+impl ElsterTable {
+    pub(crate) fn indices(&self) -> Vec<u16> { self.entries.keys().copied().collect() }
+    pub(crate) fn describe_value(&self,index:u16,value:Option<u16>)->(String,String) {
+        let e=self.entries.get(&index);
+        (e.map(|e|e.name.clone()).unwrap_or_default(), value.map(|v|e.map(|e|e.kind.format(v)).unwrap_or_else(|| "?".into())).unwrap_or_default())
     }
 }
 impl Kind {

@@ -7,3 +7,5 @@ pub use filter::{NFilters, PFilters};
 pub use utils::*;
 
 pub mod elster;
+
+pub mod config_snapshot;
