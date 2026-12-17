@@ -77,6 +77,7 @@ pub struct ListWidgets<const CAP: usize> {
     pub tecalor: Tecalor,
     pub elster: crate::elster_table::ElsterTable,
     show_elster: bool,
+    pub stats: crate::statistics::Statistics,
 }
 
 impl<const CAP: usize> Default for ListWidgets<CAP> {
@@ -89,6 +90,7 @@ impl<const CAP: usize> Default for ListWidgets<CAP> {
             tecalor: Tecalor::default(),
             elster: Default::default(),
             show_elster: false,
+            stats: Default::default(),
         }
     }
 }
@@ -135,18 +137,23 @@ impl<const CAP: usize> ListWidgets<CAP> {
         Ok(())
     }
 
-    pub fn replay_line(&mut self, line: &str) -> io::Result<()> {
+    pub fn replay_line(&mut self, line: &str, stamp: f64) -> io::Result<()> {
+        self.tecalor.advance_replay(stamp);
         if let Some(tx) = line.strip_prefix("TX,") {
             self.cmd_widget.add_item(format!("<= {tx}"));
         } else {
             let mut bytes = line.as_bytes().to_vec();
             bytes.push(b'\n');
-            self.receive(&bytes)?;
+            self.receive_at(&bytes, Some(stamp))?;
         }
         Ok(())
     }
 
     pub fn receive(&mut self, buf: &[u8]) -> io::Result<Vec<String>> {
+        self.receive_at(buf, None)
+    }
+
+    fn receive_at(&mut self, buf: &[u8], stamp: Option<f64>) -> io::Result<Vec<String>> {
         let mut events = Vec::new();
         for &byte in buf {
             if byte != b'\n' {
@@ -159,6 +166,8 @@ impl<const CAP: usize> ListWidgets<CAP> {
             self.log_event(line)?;
             events.push(line.to_owned());
             if line.starts_with("$rf,") {
+                let t = stamp.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64());
+                self.stats.observe(line, t);
                 self.tecalor.receive(line);
                 let display = if self.show_elster {
                     self.elster.describe(line).map(|d| format!("$rf {d}")).unwrap_or_else(|| line.to_owned())

@@ -1,4 +1,4 @@
-use corelib::elster::Telegram;
+use corelib::elster::{Telegram, TelegramType, device_name};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -12,36 +12,28 @@ enum Kind { EtDefault, EtDecVal, EtCentVal, EtMilVal, EtByte, EtBool, EtLittleBo
     EtTimeDomain, EtDevNr, EtErrNr, EtDevId }
 #[derive(Deserialize)]
 struct Table { parameter: Vec<Entry> }
-#[derive(Debug, Default)]
-pub struct ElsterTable { entries: HashMap<u16, Entry> }
-fn device_name(id: u16) -> &'static str {
-    match id {
-        0x180 => "WPM",
-        0x301 => "FEK",
-        0x601 => "IWS",
-        0x680 => "ESP",
-        _ => "???",
-    }
-}
+#[derive(Debug)]
+pub struct ElsterTable { entries: HashMap<u16, Entry>, pub own_can_id: u16 }
+impl Default for ElsterTable { fn default() -> Self { Self { entries: HashMap::new(), own_can_id: 0x680 } } }
 impl ElsterTable {
     pub fn from_toml(source: &str) -> Result<Self, toml::de::Error> {
         let table: Table = toml::from_str(source)?;
         let mut entries = HashMap::new();
         for entry in table.parameter { entries.entry(entry.index).or_insert(entry); }
-        Ok(Self { entries })
+        Ok(Self { entries, ..Self::default() })
     }
     pub fn describe(&self, line: &str) -> Option<String> {
         let t = decode_line(line)?;
-        let receiver = t.receiver.map(|v| format!("{v:03X}")).unwrap_or_else(|| "*".into());
-        let sender_name = device_name(t.sender);
-        let receiver_name = t.receiver.map(device_name).unwrap_or("ALL");
+        let receiver = t.receiver.or(t.broadcast).map(|v| format!("{v:03X}")).unwrap_or_else(|| "*".into());
+        let sender_name = device_name(t.sender, self.own_can_id);
+        let receiver_name = t.receiver.map(|id| device_name(id, self.own_can_id)).unwrap_or("BC");
         let entry = self.entries.get(&t.index);
         let name = entry.map(|e| e.name.as_str()).unwrap_or("unknown");
-        let value = if t.command == 1 { "READ".into() } else if let Some(v) = t.value {
+        let value = if t.command == TelegramType::Read { "READ".into() } else if let Some(v) = t.value {
             let decoded = entry.map(|e| e.kind.format(v)).unwrap_or_else(|| "?".into());
             format!("{decoded} [0x{v:04X}]")
         } else { "no value".into() };
-        Some(format!("{sender_name}>{receiver_name} [{:03X}>{receiver}] c{:X} {:04X} {name} {value}", t.sender,t.command,t.index))
+        Some(format!("{sender_name}>{receiver_name} [{:03X}>{receiver}] c{:X} {:04X} {name} {value}", t.sender,t.command.code(),t.index))
     }
 }
 pub(crate) fn decode_line(line: &str) -> Option<Telegram> {
@@ -73,7 +65,7 @@ impl Kind {
             Self::EtCentVal => format!("{:.2}", signed/100.0),
             Self::EtMilVal => format!("{:.3}", signed/1000.0),
             Self::EtByte => format!("{}", v as i8),
-            Self::EtLittleEndian => v.swap_bytes().to_string(),
+            Self::EtLittleEndian => (v.swap_bytes() as i16).to_string(),
             Self::EtBool | Self::EtLittleBool => match v { 0 => "off", 1 if matches!(self,Self::EtBool) => "on", 256 if matches!(self,Self::EtLittleBool) => "on", _ => "?" }.into(),
             Self::EtBetriebsart => if lo == 0 { ["Notbetrieb","Bereitschaft","Automatik","Tagbetrieb","Absenkbetrieb","Warmwasser"].get(hi as usize).copied().unwrap_or("?").into() } else { "?".into() },
             Self::EtZeit => format!("{lo:02}:{hi:02}"),
@@ -90,6 +82,8 @@ impl Kind {
 mod tests {
     use super::*;
     #[test]
+    fn signed_little_endian() { assert_eq!(Kind::EtLittleEndian.format(0xfeff), "-2"); }
+    #[test]
     fn device_addresses() {
         let t = ElsterTable::from_toml(include_str!("../elster.toml")).unwrap();
         assert_eq!(t.describe("$rf,301,7,c0010401230000").unwrap(),
@@ -97,7 +91,7 @@ mod tests {
         assert!(t.describe("$rf,680,7,6101fa00050000").unwrap().starts_with("ESP>FEK [680>301] "));
         assert!(t.describe("$rf,480,7,30000401230000").unwrap().starts_with("???>WPM [480>180] "));
         assert!(t.describe("$rf,301,7,80000401230000").unwrap().starts_with("FEK>??? [301>400] "));
-        assert!(t.describe("$rf,180,7,60791601050000").unwrap().starts_with("WPM>ALL [180>*] "));
+        assert!(t.describe("$rf,180,7,60791601050000").unwrap().starts_with("WPM>BC [180>379] "));
     }
     #[test] fn table_and_frames() {
         let t = ElsterTable::from_toml(include_str!("../elster.toml")).unwrap();

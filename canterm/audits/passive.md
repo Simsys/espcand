@@ -35,3 +35,44 @@ Alle IDs, Präfixe, Indizes und Masken hexadezimal. Offset nullbasiert; Werte 16
 - Heizkurve und Raumeinfluss bleiben im WPM/FEK; keine ESP-Regelung. Schreibzugriffe noch nicht freigegeben.
 
 Logprüfung: 18726 Empfangsframes; Treffer zählen Präfix und CAN-ID, nicht semantische Bestätigung.
+
+## Gültigkeitsdauer der Tecalor-Datenpunkte
+
+`timeout` in `tecalor.toml` ist optional, in Sekunden (positive Ganzzahl), Standard 600. Nach Überschreiten wird der letzte Wert gelb mit `!` angezeigt; er bleibt sichtbar. Im Livebetrieb gilt monotone Laufzeit, im Replay der letzte verarbeitete Originalzeitstempel (auch TX und Diagnose). Zwischen Datensätzen, bei Pause und nach Replay-Ende bleibt die Replay-Zeit stehen. Wechsel zu live oder neues Replay setzt die Werte zurück.
+
+Vorläufige Timeouts aus der Nachtstatistik (keine garantierten Sendeintervalle):
+
+| Datenpunkt | Timeout (s) |
+|---|---:|
+| Aussen IST | 400 |
+| Puffer SOLL * | 400 |
+| Vorlauf SOLL | 540 |
+| Ruecklauf IST | 400 |
+| Warmwasser IST | 400 |
+| Raum SOLL eff. | 540 |
+| Raum IST | 120 |
+| Ladepumpe | 400 |
+| WW-Anforderung? | 400 |
+| Verdichter | 540 |
+| Relaisstatus | 400 |
+| WW-Ladung Bit4? | 400 |
+| Raumfeuchte? | 120 |
+| Heizstatus FEK? | 540 |
+| Zeitprogramm? | 400 |
+| Heizfreigabe? | 400 |
+
+Vorlauf SOLL bezeichnet hier den vorhandenen FEK-Index 0004; die physikalische Zuordnung bleibt zu prüfen.
+
+### Aktive Datenpunkte
+
+Alternativ zu `can_id` und `prefix`: `receiver`, `index`, `poll_interval`
+(Sekunden, 1–86400), `poll_enabled` (Standard false). Skalierung, Maske und
+Timeout gelten wie bei passiven Werten. Warmwasser SOLL ist als unbestätigter,
+deaktivierter Kandidat eingetragen. Nur passende Elster-Respond-Telegramme
+zur offenen Anfrage werden übernommen; 0x8000 bedeutet nicht unterstützt.
+Antworttimeout lässt den letzten Wert bis zum individuellen Timeout stehen.
+Aktive Werte werden beim Replay derzeit nicht rekonstruiert.
+
+## Schreibfreigabe
+
+Optionale Felder `write_enabled` (Standard false), `write_min`, `write_max` in einem aktiven Datenpunkt. Grenzen in Anzeigeeinheiten, nur exakt als Rohwert darstellbare Werte zulässig. Keine Freigabe vor Verifikation von Adresse, Index, Skalierung und Grenzen an der konkreten Anlage. Polling muss für Schreibtransaktionen gestoppt sein. Siehe CANterm-Befehlsreferenz.

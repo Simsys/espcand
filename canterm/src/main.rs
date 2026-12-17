@@ -8,6 +8,9 @@ mod script;
 mod elster_table;
 mod replay;
 mod scanner;
+mod statistics;
+mod poller;
+mod writer;
 use scanner::Scanner;
 use replay::Replay;
 use script::{Script, Step};
@@ -50,6 +53,8 @@ struct App {
     replay: Option<Replay>,
     offline: bool,
     scanner: Option<Scanner>,
+    poller: poller::Poller,
+    writer: Option<writer::Writer>,
     help: help::Help,
 }
 
@@ -68,6 +73,8 @@ impl App {
             replay: None,
             offline: false,
             scanner: None,
+            poller: poller::Poller::default(),
+            writer: None,
             help: help::Help::default(),
         }
     }
@@ -83,9 +90,15 @@ impl App {
         Ok(())
     }
 
+    fn stop_write(&mut self, reason: &str) {
+        if let Some(w)=self.writer.take() {
+            let warning=if w.may_have_written {"; write may have taken effect, check device"} else {"; no write sent"};
+            self.widgets.cmd().add_item(format!("<Write aborted: {reason}{warning}>"));
+        }
+    }
     fn stop_scan(&mut self, reason: &str) {
         if let Some(s) = self.scanner.take() {
-            self.widgets.cmd().add_item(format!("<Scan {reason}: {} — {}>",s.progress(),s.path));
+            self.widgets.cmd().add_item(format!("<{} {reason}: {} — {}>",s.label(),s.progress(),s.path));
         }
     }
     fn get_input(&mut self) -> String {
@@ -98,7 +111,12 @@ impl App {
     fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
         let toml_str =
             std::fs::read_to_string("config.toml").expect("Failed to read config.toml file");
-        let config: Config = toml::from_str(&toml_str).expect("Failed to deserialize Cargo.toml");
+        let config: Config = toml::from_str(&toml_str).expect("Failed to deserialize config.toml");
+        if !corelib::elster::valid_unicast(config.own_can_id) { return Err(color_eyre::eyre::eyre!("Invalid own_can_id")); }
+        self.widgets.elster.own_can_id = config.own_can_id;
+        if !config.elster_tx.valid() {return Err(color_eyre::eyre::eyre!("Invalid elster_tx configuration"));}
+        let mut tx_control=corelib::elster_tx::TxControl::default();
+        let tx_epoch=Instant::now();
 
         smol::block_on(async {
             let mut stream = None;
@@ -127,6 +145,8 @@ impl App {
                             stream = None;
                             self.abort_script("Aborted: disconnected")?;
                             self.stop_scan("disconnected");
+                            self.poller.disconnect();
+                            self.stop_write("disconnected");
                             self.widgets.log_event("INFO,Disconnected")?;
                             self.widgets.reset_receive();
                             self.widgets.cmd().add_item("<Disconnected>".to_owned());
@@ -134,10 +154,20 @@ impl App {
                         }
                         Some(Ok(n)) => {
                             for line in self.widgets.receive(&buf[..n])? {
+                                if let Some(raw)=line.strip_prefix("$rf,") {
+                                    let mut fields=raw.split(',');
+                                    if let (Some(_),Some(info))=(fields.next(),fields.next()) {
+                                        if let Ok(info)=u8::from_str_radix(info,16) {tx_control.observe(tx_epoch.elapsed().as_millis() as u64,if info & 0x40 != 0 {0} else {info & 0x0f},info & 0x80 != 0);}
+                                    }
+                                }
                                 if let Some(s) = self.scanner.as_mut() { s.receive(&line); }
+                                self.poller.receive(&line);
+                                if let Some(w)=self.writer.as_mut() {w.receive(&line);}
                                 if line.starts_with("$txerr,") || line.starts_with("$err,") || line.starts_with("$canstate,busoff,") {
                                     self.abort_script(&format!("Aborted: {line}"))?;
                                     self.stop_scan(&line);
+                                    self.stop_write(&line);
+                                    self.poller.disconnect();
                                 } else if let Some(id) = line.strip_prefix("$txok,").and_then(|s| u32::from_str_radix(s, 16).ok()) {
                                     if let Some(script) = self.script.as_mut() {
                                         if script.awaiting.is_some_and(|(expected, _)| expected == id) { script.awaiting = None; }
@@ -153,11 +183,57 @@ impl App {
 
                 self.handle_events()?;
                 let mut input = self.get_input();
-                if let Some(spec) = input.strip_prefix("scan,") {
+                let manual_input = !input.is_empty();
+                if self.writer.is_some() && !input.is_empty() {
+                    self.widgets.cmd().add_item("<Write running; F7 aborts>".into()); input.clear();
+                } else if let Some(spec)=input.strip_prefix("write,") {
+                    if self.offline || stream.is_none() || self.scanner.is_some() || self.script.is_some() || self.poller.enabled || self.poller.pending() {
+                        self.widgets.cmd().add_item("<Write requires idle live connection and poll,stop>".into());
+                    } else {
+                        let result=spec.rsplit_once(',').ok_or("Use write,<name>,<value>").and_then(|(name,v)| {
+                            let value=v.trim().parse::<f64>().map_err(|_|"Invalid number")?;
+                            self.widgets.tecalor.write_spec(name.trim(),value,config.own_can_id).map_err(|_|"Parameter not enabled or invalid value")
+                        });
+                        match result {
+                            Ok((r,i,v))=>{self.writer=Some(writer::Writer::new(config.own_can_id,r,i,v)); self.widgets.cmd().add_item(format!("<Write started: {r:03X}/{i:04X} = {v:04X}>"));}
+                            Err(e)=>self.widgets.cmd().add_item(format!("<Write rejected: {e}>")),
+                        }
+                    }
+                    input.clear();
+                } else if input == "poll,start" || input == "poll,stop" || input == "poll?" {
+                    if input == "poll,start" {
+                        if self.offline || stream.is_none() { self.widgets.cmd().add_item("<Poll requires live connection>".into()); }
+                        else { self.poller.enabled=true; }
+                    } else if input == "poll,stop" { self.poller.stop(); }
+                    self.widgets.cmd().add_item(self.poller.status());
+                    input.clear();
+                } else if self.poller.pending() && !input.is_empty() {
+                    self.widgets.cmd().add_item("<Poll request pending; retry command after completion>".into());
+                    input.clear();
+                } else if input == "stats,clear" {
+                    self.widgets.stats.clear();
+                    self.widgets.cmd().add_item("<Statistics cleared>".into());
+                    input.clear();
+                } else if let Some(path) = input.strip_prefix("stats,save,") {
+                    let message = match self.widgets.stats.save(std::path::Path::new(path.trim()), &self.widgets.elster) { Ok(()) => format!("<Statistics saved: {}>",path.trim()), Err(e) => format!("<Statistics error: {e}>") };
+                    self.widgets.cmd().add_item(message);
+                    input.clear();
+                } else if input == "discover" || input.starts_with("discover,") {
+                    if self.offline || stream.is_none() || self.script.is_some() || self.scanner.is_some() {
+                        self.widgets.cmd().add_item("<Discovery requires idle live connection>".into());
+                    } else {
+                        let spec=input.strip_prefix("discover,").unwrap_or("");
+                        match Scanner::discover(spec,config.own_can_id) {
+                            Ok(s)=>{self.widgets.cmd().add_item(format!("<Discovery started: {} — {}>",s.progress(),s.path)); self.scanner=Some(s);}
+                            Err(e)=>self.widgets.cmd().add_item(format!("<Discovery error: {e}>")),
+                        }
+                    }
+                    input.clear();
+                } else if let Some(spec) = input.strip_prefix("scan,") {
                     if self.offline || stream.is_none() || self.script.is_some() || self.scanner.is_some() {
                         self.widgets.cmd().add_item("<Scan requires idle live connection>".into());
                     } else {
-                        match Scanner::start(spec, &self.widgets.elster) {
+                        match Scanner::start(spec, &self.widgets.elster, config.own_can_id) {
                             Ok(s) => { self.widgets.cmd().add_item(format!("<Scan started: {}>",s.path)); self.scanner=Some(s); }
                             Err(e) => self.widgets.cmd().add_item(format!("<Scan error: {e}>")),
                         }
@@ -180,6 +256,7 @@ impl App {
                             self.abort_script("Aborted: replay started")?;
                             stream = None;
                             self.offline = true;
+                            self.widgets.stats.clear();
                             self.widgets.stop_log();
                             self.widgets.reset_receive();
                             self.widgets.cmd().add_item(format!("<Replay: {} ({} records); offline>", path.trim(), replay.total));
@@ -191,6 +268,7 @@ impl App {
                 } else if self.offline {
                     if input == "live" && self.replay.is_none() {
                         self.offline = false;
+                        self.widgets.stats.clear();
                         self.widgets.reset_receive();
                         retry_at = Instant::now();
                     } else if !input.is_empty() {
@@ -246,6 +324,10 @@ impl App {
                     }
                     for (send_to_stream, cmd) in commands {
                         if send_to_stream {
+                            if self.poller.enabled && !scripted {
+                                self.widgets.cmd().add_item("<Stop polling before manual send>".into());
+                                continue;
+                            }
                             if let Some(socket) = stream.as_mut() {
                                 self.widgets.log_event(&format!("TX,{}", cmd.trim_end()))?;
                                 let result = socket.write_all(cmd.as_bytes()).or(async {
@@ -255,6 +337,7 @@ impl App {
                                 if let Err(err) = result {
                                     stream = None;
                                     self.abort_script("Aborted: write failed")?;
+                                    self.poller.disconnect();
                                     self.widgets.log_event(&format!("INFO,Write failed: {err}"))?;
                                     self.widgets.reset_receive();
                                     retry_at = std::time::Instant::now() + Duration::from_secs(1);
@@ -275,9 +358,48 @@ impl App {
                         }
                     }
                 }
-                if self.should_exit { self.stop_scan("exited"); break; }
+                if self.should_exit { self.stop_scan("exited"); self.stop_write("exited"); break; }
+                if self.scanner.is_none() && !self.poller.enabled && self.writer.is_none() {tx_control.cancel_wait();}
+                if let Some(w)=self.writer.as_mut() {
+                    match w.tick(Instant::now(),&mut tx_control,tx_epoch.elapsed().as_millis() as u64,config.elster_tx) {
+                        Ok((Some(cmd),_))=>{
+                            self.widgets.log_event(&format!("TX,{}",cmd.trim_end()))?;
+                            if let Some(socket)=stream.as_mut() {
+                                let result=socket.write_all(cmd.as_bytes()).or(async {
+                                    Timer::after(Duration::from_secs(1)).await;
+                                    Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Write timeout"))
+                                }).await;
+                                if result.is_err() {stream=None; self.stop_write("transport failure"); self.widgets.reset_receive(); retry_at=Instant::now()+Duration::from_secs(1);}
+                                else {self.widgets.cmd().add_item(format!("<= {}",cmd.trim_end()));}
+                            } else {self.stop_write("disconnected");}
+                        }
+                        Ok((None,Some(message)))=>{self.writer=None; self.widgets.cmd().add_item(format!("<Write: {message}>"));}
+                        Ok((None,None))=>{},
+                        Err(e)=>self.stop_write(&e),
+                    }
+                }
+                if self.scanner.is_none() && self.writer.is_none() {
+                    let allow=stream.is_some() && !self.offline && self.script.is_none() && !manual_input;
+                    match self.poller.tick(Instant::now(), &mut self.widgets.tecalor, &mut tx_control, tx_epoch.elapsed().as_millis() as u64, config.elster_tx, config.own_can_id, allow) {
+                        Ok(Some(cmd)) => {
+                            self.widgets.log_event(&format!("TX,{}",cmd.trim_end()))?;
+                            if let Some(socket)=stream.as_mut() {
+                                let result=socket.write_all(cmd.as_bytes()).or(async {
+                                    Timer::after(Duration::from_secs(1)).await;
+                                    Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Write timeout"))
+                                }).await;
+                                if result.is_err() { stream=None; self.poller.disconnect(); self.widgets.reset_receive(); retry_at=Instant::now()+Duration::from_secs(1); }
+                                else { self.widgets.cmd().add_item(format!("<= {}",cmd.trim_end())); }
+                            }
+                        }
+                        Ok(None) => {},
+                        Err(e) => self.widgets.cmd().add_item(format!("<{e}>")),
+                    }
+                }
                 if let Some(s) = self.scanner.as_mut() {
-                    match s.tick(Instant::now(), &self.widgets.elster) {
+                    let result = s.tick(Instant::now(), &self.widgets.elster, &mut tx_control, tx_epoch.elapsed().as_millis() as u64, config.elster_tx);
+                    for message in s.take_messages() { self.widgets.cmd().add_item(message); }
+                    match result {
                         Ok(Some(cmd)) => {
                             self.widgets.log_event(&format!("TX,{}",cmd.trim_end()))?;
                             if let Some(socket) = stream.as_mut() {
@@ -295,8 +417,8 @@ impl App {
                 }
                 if let Some(r) = self.replay.as_mut() {
                     for _ in 0..512 {
-                        let Some(line) = r.next_due() else { break; };
-                        self.widgets.replay_line(&line)?;
+                        let Some((stamp, line)) = r.next_due() else { break; };
+                        self.widgets.replay_line(&line, stamp)?;
                     }
                     if r.remaining() == 0 {
                         self.replay = None;
@@ -315,7 +437,12 @@ impl App {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     self.should_exit = false;
-                    if key.code == KeyCode::F(1) { self.help.toggle(); return Ok(()); }
+                    if key.code == KeyCode::F(1) { self.widgets.stats.open=false; self.help.toggle(); return Ok(()); }
+                    if key.code == KeyCode::F(9) { self.help.open=false; self.widgets.stats.open=!self.widgets.stats.open; return Ok(()); }
+                    if self.widgets.stats.open && !matches!(key.code, KeyCode::F(6) | KeyCode::F(7)) {
+                        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) { self.should_exit=true; } else { self.widgets.stats.key(key.code); }
+                        return Ok(());
+                    }
                     if self.help.open && !matches!(key.code, KeyCode::F(6) | KeyCode::F(7)) {
                         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) { self.should_exit = true; }
                         else { self.help.key(key.code); }
@@ -326,7 +453,7 @@ impl App {
                         KeyCode::F(6) => {
                             if let Some(s) = self.scanner.as_mut() {
                                 s.paused = !s.paused;
-                                self.widgets.cmd().add_item(format!("<Scan {}: {}>",if s.paused {"paused"} else {"resumed"},s.progress()));
+                                self.widgets.cmd().add_item(format!("<{} {}: {}>",s.label(),if s.paused {"paused"} else {"resumed"},s.progress()));
                             } else if let Some(r) = self.replay.as_mut() {
                                 let paused = r.toggle_pause();
                                 self.widgets.cmd().add_item(format!("<Replay {}>", if paused { "paused" } else { "resumed" }));
@@ -337,9 +464,9 @@ impl App {
                             }
                         }
                         KeyCode::F(7) => {
-                            if self.scanner.is_some() { self.stop_scan("aborted"); } else if self.replay.take().is_some() {
+                            if self.writer.is_some() { self.stop_write("user abort"); } else if self.scanner.is_some() { self.stop_scan("aborted"); } else if self.replay.take().is_some() {
                                 self.widgets.cmd().add_item("<Replay stopped; offline>".into());
-                            } else { self.abort_script("Aborted by user")?; }
+                            } else { self.abort_script("Aborted by user")?; self.poller.stop(); }
                         },
                         KeyCode::Enter => self.input = self.input_widget.get_message(),
                         KeyCode::Char('c') => {
@@ -359,6 +486,7 @@ impl App {
 
     fn render(&mut self, frame: &mut Frame) {
         if self.help.open { self.help.render(frame); return; }
+        if self.widgets.stats.open { self.widgets.stats.render(frame, &self.widgets.elster); return; }
         let outer = Layout::vertical([Constraint::Fill(2), Constraint::Fill(1), Constraint::Length(3)]).split(frame.area());
         let top = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(outer[0]);
         let can_rf_area = top[0];

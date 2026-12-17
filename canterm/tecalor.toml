@@ -3,6 +3,7 @@
 
 [[parameter]]
 name = "Aussen IST"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x0c]
 offset = 3
@@ -13,6 +14,7 @@ invalid = 0x8000
 
 [[parameter]]
 name = "Puffer SOLL *"
+timeout = 400
 can_id = 0x301
 prefix = [0x30, 0x00, 0x02]
 offset = 3
@@ -23,6 +25,7 @@ invalid = 0x8000
 
 [[parameter]]
 name = "Vorlauf SOLL"
+timeout = 540
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x04]
 offset = 3
@@ -33,6 +36,7 @@ invalid = 0x8000
 
 [[parameter]]
 name = "Ruecklauf IST"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x16]
 offset = 3
@@ -43,6 +47,7 @@ invalid = 0x8000
 
 [[parameter]]
 name = "Warmwasser IST"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x0e]
 offset = 3
@@ -53,6 +58,11 @@ invalid = 0x8000
 
 [[parameter]]
 name = "Warmwasser SOLL"
+receiver = 0x180
+index = 0x0003
+poll_interval = 300
+poll_enabled = false
+timeout = 900
 offset = 3
 unsigned = false
 scale = 0.1
@@ -61,6 +71,7 @@ invalid = 0x8000
 
 [[parameter]]
 name = "Raum SOLL eff."
+timeout = 540
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x12]
 offset = 3
@@ -71,6 +82,7 @@ invalid = 0x8000
 
 [[parameter]]
 name = "Raum IST"
+timeout = 120
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x11]
 offset = 3
@@ -85,6 +97,7 @@ invalid = 0x8000
 # bool displays EIN if any selected bit is set.
 [[parameter]]
 name = "Ladepumpe"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x53]
 format = "bool"
@@ -92,6 +105,7 @@ mask = 0x0100
 
 [[parameter]]
 name = "WW-Anforderung?"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x5e]
 format = "bool"
@@ -99,6 +113,7 @@ mask = 0x0100
 
 [[parameter]]
 name = "Verdichter"
+timeout = 540
 can_id = 0x601
 prefix = [0x60, 0x01, 0x52]
 format = "bool"
@@ -106,6 +121,7 @@ mask = 0x0100
 
 [[parameter]]
 name = "Relaisstatus"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
 offset = 5
@@ -113,6 +129,7 @@ format = "hex"
 
 [[parameter]]
 name = "WW-Ladung Bit4?"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
 offset = 5
@@ -123,6 +140,7 @@ mask = 0x0010
 # Relative humidity and scaling have not been independently verified.
 [[parameter]]
 name = "Raumfeuchte?"
+timeout = 120
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x75]
 scale = 0.1
@@ -133,6 +151,7 @@ invalid = 0x8000
 # Elster 0x0058 is named MISCHER_ZU in the general table.
 [[parameter]]
 name = "Heizstatus FEK?"
+timeout = 540
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x58]
 format = "hex"
@@ -140,6 +159,7 @@ format = "hex"
 # Elster 0x006e = HEIZKREIS_STATUS_PROGSTELL.
 [[parameter]]
 name = "Zeitprogramm?"
+timeout = 400
 can_id = 0x301
 prefix = [0x30, 0x00, 0x6e]
 format = "hex"
@@ -147,6 +167,7 @@ format = "hex"
 # Candidate heating enable flag, not proof of compressor operation.
 [[parameter]]
 name = "Heizfreigabe?"
+timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
 offset = 5

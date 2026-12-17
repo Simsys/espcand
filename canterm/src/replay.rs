@@ -2,7 +2,7 @@ use std::{collections::VecDeque, time::{Duration, Instant}};
 
 #[derive(Debug)]
 pub struct Replay {
-    events: VecDeque<(Duration, String)>,
+    events: VecDeque<(Duration, f64, String)>,
     speed: f64,
     started: Instant,
     paused: Option<Instant>,
@@ -28,7 +28,7 @@ impl Replay {
             previous = offset;
             let delay = if speed == 0.0 { 0.0 } else { offset / speed };
             let delay = Duration::try_from_secs_f64(delay).map_err(|_| error())?;
-            events.push_back((delay, payload.to_owned()));
+            events.push_back((delay, stamp, payload.to_owned()));
         }
         let total = events.len();
         if total == 0 { return Err("Empty log".into()); }
@@ -39,10 +39,10 @@ impl Replay {
         if let Some(at) = self.paused.take() { self.started += now.duration_since(at); false }
         else { self.paused = Some(now); true }
     }
-    pub fn next_due(&mut self) -> Option<String> {
+    pub fn next_due(&mut self) -> Option<(f64, String)> {
         if self.paused.is_some() { return None; }
-        if self.events.front().is_some_and(|(delay, _)| self.speed == 0.0 || *delay <= self.started.elapsed()) {
-            self.events.pop_front().map(|(_, line)| line)
+        if self.events.front().is_some_and(|(delay, _, _)| self.speed == 0.0 || *delay <= self.started.elapsed()) {
+            self.events.pop_front().map(|(_, stamp, line)| (stamp, line))
         } else { None }
     }
     pub fn remaining(&self) -> usize { self.events.len() }
@@ -57,8 +57,8 @@ mod tests {
         assert!(r.toggle_pause());
         assert!(r.next_due().is_none());
         assert!(!r.toggle_pause());
-        assert!(r.next_due().unwrap().starts_with("$rf,"));
-        assert!(r.next_due().unwrap().starts_with("TX,"));
+        assert!(r.next_due().unwrap().1.starts_with("$rf,"));
+        assert!(r.next_due().unwrap().1.starts_with("TX,"));
         assert_eq!(r.remaining(), 0);
     }
     #[test]
