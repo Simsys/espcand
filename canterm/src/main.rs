@@ -11,6 +11,7 @@ mod scanner;
 mod statistics;
 mod poller;
 mod writer;
+mod capture;
 use scanner::Scanner;
 use replay::Replay;
 use script::{Script, Step};
@@ -181,6 +182,7 @@ impl App {
                     Timer::after(Self::TICK_RATE).await;
                 }
 
+                self.widgets.expire_capture();
                 self.handle_events()?;
                 let mut input = self.get_input();
                 let manual_input = !input.is_empty();
@@ -190,10 +192,8 @@ impl App {
                     if self.offline || stream.is_none() || self.scanner.is_some() || self.script.is_some() || self.poller.enabled || self.poller.pending() {
                         self.widgets.cmd().add_item("<Write requires idle live connection and poll,stop>".into());
                     } else {
-                        let result=spec.rsplit_once(',').ok_or("Use write,<name>,<value>").and_then(|(name,v)| {
-                            let value=v.trim().parse::<f64>().map_err(|_|"Invalid number")?;
-                            self.widgets.tecalor.write_spec(name.trim(),value,config.own_can_id).map_err(|_|"Parameter not enabled or invalid value")
-                        });
+                        let result = spec.rsplit_once(',').ok_or_else(|| "Use write,<name>,<value>".to_owned())
+                            .and_then(|(name, v)| self.widgets.tecalor.write_spec(name.trim(), v.trim(), config.own_can_id));
                         match result {
                             Ok((r,i,v))=>{self.writer=Some(writer::Writer::new(config.own_can_id,r,i,v)); self.widgets.cmd().add_item(format!("<Write started: {r:03X}/{i:04X} = {v:04X}>"));}
                             Err(e)=>self.widgets.cmd().add_item(format!("<Write rejected: {e}>")),
@@ -343,7 +343,7 @@ impl App {
                                     retry_at = std::time::Instant::now() + Duration::from_secs(1);
                                     self.widgets.cmd().add_item(format!("<Disconnected: {err}>"));
                                 } else {
-                                    self.widgets.cmd().add_item(format!("<= {}", cmd.trim_end()));
+                                    self.widgets.sent(&cmd);
                                     if scripted {
                                         if let Some(id) = cmd.strip_prefix("$fts,").and_then(|s| s.split(',').next()).and_then(|s| u32::from_str_radix(s, 16).ok()) {
                                             if let Some(s) = self.script.as_mut() { s.awaiting = Some((id, Instant::now() + Duration::from_secs(3))); }
@@ -370,7 +370,7 @@ impl App {
                                     Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Write timeout"))
                                 }).await;
                                 if result.is_err() {stream=None; self.stop_write("transport failure"); self.widgets.reset_receive(); retry_at=Instant::now()+Duration::from_secs(1);}
-                                else {self.widgets.cmd().add_item(format!("<= {}",cmd.trim_end()));}
+                                else {self.widgets.sent(&cmd);}
                             } else {self.stop_write("disconnected");}
                         }
                         Ok((None,Some(message)))=>{self.writer=None; self.widgets.cmd().add_item(format!("<Write: {message}>"));}
@@ -389,7 +389,7 @@ impl App {
                                     Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Write timeout"))
                                 }).await;
                                 if result.is_err() { stream=None; self.poller.disconnect(); self.widgets.reset_receive(); retry_at=Instant::now()+Duration::from_secs(1); }
-                                else { self.widgets.cmd().add_item(format!("<= {}",cmd.trim_end())); }
+                                else { self.widgets.sent(&cmd); }
                             }
                         }
                         Ok(None) => {},
@@ -408,7 +408,7 @@ impl App {
                                     Err(std::io::Error::new(std::io::ErrorKind::TimedOut,"Write timeout"))
                                 }).await;
                                 if result.is_err() { stream=None; self.stop_scan("write failed"); self.widgets.reset_receive(); retry_at=Instant::now()+Duration::from_secs(1); }
-                                else { self.widgets.cmd().add_item(format!("<= {}",cmd.trim_end())); }
+                                else { self.widgets.sent(&cmd); }
                             } else { self.stop_scan("disconnected"); }
                         }
                         Ok(None) => { if s.finished() { self.stop_scan("finished"); } }

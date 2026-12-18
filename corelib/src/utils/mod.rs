@@ -25,6 +25,9 @@ pub enum ComItem {
     Echo,                       // Host <=> Bridge              Test TCP communicatiion
     End,                        //          Bridge <=> Flash    End of Data
     Error(Error),               // Host <=  Bridge              Show errors
+    CaptureRx,                 // Host => Bridge: passive signal capture
+    CaptureCancel,             // Host => Bridge: disarm a passive capture
+    CaptureFrame(CanFrame),     // Host => Bridge: one diagnostic transmission
     FrameToSend(CanFrame),      // Host  => Bridge              Send Can Frame
     Magic(bool),                //          Bridge <=> Flash    Start sign
     NFilter(NFilter),           // Host <=> Bridge <=> Flash    Define NFilter 
@@ -103,6 +106,12 @@ pub enum CanDiagnostic {
     State(&'static str, u8, u8),
     Counter(&'static str, u32),
     Ecc(u32),
+    CaptureBegin(CanFrame),
+    CaptureRxBegin,
+    CaptureArmed,
+    CapturePoint(u16, u32, bool, bool, u32), // sequence, time_us, TXD, RXD, gap_us
+    CaptureEnd(u16, u32, u32, &'static str), // count, trigger_us (or u32::MAX), max_gap_us, status
+    CaptureRejected(&'static str),
 }
 
 impl CanDiagnostic {
@@ -113,6 +122,38 @@ impl CanDiagnostic {
             Self::RxError(reason) => { ser.add_slice(b"$rxerr,")?; ser.add_slice(reason.as_bytes())?; }
             Self::State(state, tec, rec) => { ser.add_slice(b"$canstate,")?; ser.add_slice(state.as_bytes())?; ser.add_byte(b',')?; ser.add_uint(tec)?; ser.add_byte(b',')?; ser.add_uint(rec)?; }
             Self::Ecc(capture) => { ser.add_slice(b"$canecc,")?; ser.add_uint(capture >> 16)?; ser.add_byte(b',')?; ser.add_uint_hex((capture >> 8) & 0xff, 2)?; ser.add_byte(b',')?; ser.add_uint_hex(capture & 0xff, 2)?; }
+            Self::CaptureRxBegin => ser.add_slice(b"$capture!,begin,rx")?,
+            Self::CaptureArmed => ser.add_slice(b"$capture!,armed,180")?,
+            Self::CaptureBegin(frame) => {
+                ser.add_slice(b"$capture!,begin")?;
+                frame.serialize(ser)?;
+            }
+            Self::CapturePoint(seq, time, tx, rx, gap) => {
+                ser.add_slice(b"$cp,")?;
+                ser.add_uint(seq)?;
+                ser.add_byte(b',')?;
+                ser.add_uint(time)?;
+                ser.add_byte(b',')?;
+                ser.add_bool(tx)?;
+                ser.add_byte(b',')?;
+                ser.add_bool(rx)?;
+                ser.add_byte(b',')?;
+                ser.add_uint(gap)?;
+            }
+            Self::CaptureEnd(count, trigger, gap, status) => {
+                ser.add_slice(b"$capture!,end,")?;
+                ser.add_uint(count)?;
+                ser.add_byte(b',')?;
+                ser.add_uint(trigger)?;
+                ser.add_byte(b',')?;
+                ser.add_uint(gap)?;
+                ser.add_byte(b',')?;
+                ser.add_slice(status.as_bytes())?;
+            }
+            Self::CaptureRejected(reason) => {
+                ser.add_slice(b"$capture!,reject,")?;
+                ser.add_slice(reason.as_bytes())?;
+            }
             Self::Counter(name, count) => { ser.add_slice(b"$canerr,")?; ser.add_slice(name.as_bytes())?; ser.add_byte(b',')?; ser.add_uint(count)?; }
         }
         Ok(())
@@ -141,6 +182,17 @@ impl ComItem {
             b"$echo" => ComItem::Echo,
             b"$end" => ComItem::End,
             b"$err" => ComItem::Error(Error::deserialize(deser)?),
+            b"$capture" => {
+                if deser.as_slice() == b"$capture,rx\n" {
+                    if deser.get_slice()? != b",rx" { return Err(Error::ParseError); }
+                    ComItem::CaptureRx
+                } else if deser.as_slice() == b"$capture,cancel\n" {
+                    if deser.get_slice()? != b",cancel" { return Err(Error::ParseError); }
+                    ComItem::CaptureCancel
+                } else {
+                    ComItem::CaptureFrame(CanFrame::deserialize_capture(deser)?)
+                }
+            }
             b"$fts" => ComItem::FrameToSend(CanFrame::deserialize(deser)?),
             b"$magic" => ComItem::Magic(Magic::deserialize(deser)?),
             b"$nfilt" => ComItem::NFilter(NFilter::deserialize(deser)?),
@@ -190,8 +242,10 @@ impl ComItem {
                 ser.add_slice(b"$err").unwrap();
                 error.serialize(&mut ser).unwrap();
             }
-            Self::FrameToSend(frame) => {
-                ser.add_slice(b"$fts").unwrap();
+            Self::CaptureRx => ser.add_slice(b"$capture,rx").unwrap(),
+            Self::CaptureCancel => ser.add_slice(b"$capture,cancel").unwrap(),
+            Self::CaptureFrame(frame) | Self::FrameToSend(frame) => {
+                ser.add_slice(if matches!(self, Self::CaptureFrame(_)) { b"$capture" } else { b"$fts" }).unwrap();
                 frame.serialize(&mut ser).unwrap();
             }
             Self::Magic(_) => {
@@ -250,6 +304,46 @@ mod tests {
 
     extern crate std;
     use std::println;
+
+    #[test]
+    fn capture_commands() {
+        let passive = b"$capture,rx\n";
+        let mut d = DeSer::<50>::from_slice(passive).unwrap();
+        let item = ComItem::deserialize(&mut d).unwrap();
+        assert!(matches!(&item, ComItem::CaptureRx));
+        assert_eq!(item.serialize().as_slice(), passive);
+        assert_eq!(ComItem::CanDiagnostic(CanDiagnostic::CaptureRxBegin).serialize().as_slice(),
+                   b"$capture!,begin,rx\n");
+        let cancel = b"$capture,cancel\n";
+        let mut d = DeSer::<50>::from_slice(cancel).unwrap();
+        let item = ComItem::deserialize(&mut d).unwrap();
+        assert!(matches!(&item, ComItem::CaptureCancel));
+        assert_eq!(item.serialize().as_slice(), cancel);
+        assert_eq!(ComItem::CanDiagnostic(CanDiagnostic::CaptureArmed).serialize().as_slice(),
+                   b"$capture!,armed,180\n");
+        let input = b"$capture,680,7,6101fa000b0000\n";
+        let mut d = DeSer::<50>::from_slice(input).unwrap();
+        assert_eq!(ComItem::deserialize(&mut d).unwrap().serialize().as_slice(), input);
+        for input in [
+            b"$capture,800,1,00\n".as_slice(),
+            b"$capture,680,81,00\n",
+            b"$capture,rx,1\n",
+            b"$capture,cancel,1\n",
+            b"$capture,680,9,00\n",
+            b"$capture,680,2,00\n",
+            b"$capture,680,1,00,00\n",
+            b"$capture,,1,00\n",
+            b"$capture,680,,\n",
+            b"$capture,ffffffffffff,1,00\n",
+        ] {
+            let mut d = DeSer::<50>::from_slice(input).unwrap();
+            assert!(ComItem::deserialize(&mut d).is_err());
+        }
+        let point = ComItem::CanDiagnostic(CanDiagnostic::CapturePoint(511, 25000, true, false, 20));
+        assert_eq!(point.serialize().as_slice(), b"$cp,511,25000,1,0,20\n");
+        let end = ComItem::CanDiagnostic(CanDiagnostic::CaptureEnd(512, u32::MAX, 25000, "truncated"));
+        assert_eq!(end.serialize().as_slice(), b"$capture!,end,512,4294967295,25000,truncated\n");
+    }
 
     #[test]
     fn timing_commands() {

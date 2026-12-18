@@ -121,6 +121,32 @@ impl CanFrame {
         CanFrame { id, info, data }
     }
 
+    /// Capture accepts only standard data frames with a checked ID and DLC.
+    pub fn deserialize_capture(deser: &mut impl DeSerialize) -> Result<Self, Error> {
+        fn hex(s: &[u8], max_len: usize) -> Result<u16, Error> {
+            let s = s.strip_prefix(b",").ok_or(Error::ParseError)?;
+            if s.is_empty() || s.len() > max_len { return Err(Error::ParseError); }
+            let s = core::str::from_utf8(s).map_err(|_| Error::ParseError)?;
+            if !s.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(Error::ParseError); }
+            u16::from_str_radix(s, 16).map_err(|_| Error::ParseError)
+        }
+        let id = StandardId::new(hex(deser.get_slice()?, 3)?).ok_or(Error::ParseError)?;
+        let dlc = hex(deser.get_slice()?, 2)? as usize;
+        if dlc > 8 { return Err(Error::ParseError); }
+        // Check the separator as well as the data (including empty DLC 0).
+        if deser.is_end() { return Err(Error::ParseError); }
+        let bytes = deser.get_slice()?;
+        let digits = bytes.strip_prefix(b",").ok_or(Error::ParseError)?;
+        if digits.len() != 2 * dlc { return Err(Error::ParseError); }
+        let mut data = [0; 8];
+        for (i, pair) in digits.chunks_exact(2).enumerate() {
+            if !pair.iter().all(u8::is_ascii_hexdigit) { return Err(Error::ParseError); }
+            let pair = core::str::from_utf8(pair).map_err(|_| Error::ParseError)?;
+            data[i] = u8::from_str_radix(pair, 16).map_err(|_| Error::ParseError)?;
+        }
+        Self::new(id, &data[..dlc]).ok_or(Error::ParseError)
+    }
+
     pub fn deserialize(deser: &mut impl DeSerialize) -> Result<Self, Error> {
         let id = deser.get_u32_hex()?;
         let info = Info::from_bytes([deser.get_u32_hex()? as u8]);

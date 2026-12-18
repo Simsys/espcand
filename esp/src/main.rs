@@ -3,6 +3,7 @@
 mod macros;
 
 mod can;
+mod capture;
 mod config;
 mod init;
 mod wifi;
@@ -55,6 +56,7 @@ async fn main(spawner: Spawner) -> ! {
             can_tx_channel,
             wifi_connection,
             sig_can_bit_rate,
+            wifi_tx_channel,
         ).unwrap());
 
     loop {
@@ -113,7 +115,7 @@ async fn main(spawner: Spawner) -> ! {
                         config.nfilters().clear();
                     }
                     ComItem::Echo | ComItem::Error(_) => wifi_tx_channel.send(com_item).await,
-                    ComItem::FrameToSend(_) => can_tx_channel.send(com_item).await,
+                    ComItem::CaptureRx | ComItem::CaptureCancel | ComItem::CaptureFrame(_) | ComItem::FrameToSend(_) => can_tx_channel.send(com_item).await,
                     ComItem::NFilter(nfilter) => match config.nfilters().add(nfilter) {
                         Ok(()) => (),
                         Err(error) => wifi_tx_channel.send(ComItem::Error(error)).await,

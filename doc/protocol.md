@@ -109,6 +109,47 @@ Example:
 <= $fts,12a,5,1a2b3c4s5e
 ```
 
+### $capture — one diagnostic transmission (ESP32-C3)
+
+Host => bridge: `$capture,<id>,<dlc>,<data>` (standard data frame only,
+20 kbit/s, error-active controller). No settings are persisted.
+
+Bridge => host (in addition to regular TX status):
+
+```text
+$capture!,begin,680,7,6101fa000b0000
+$cp,0,1,1,1,1
+$cp,1,50,0,0,2
+...
+$capture!,end,<count>,<trigger_us>,<max_gap_us>,<status>
+```
+
+Point fields are decimal: sequence number, elapsed microseconds, TXD
+level, RXD level, conservative sample gap in microseconds. The two
+GPIO levels are sampled in one register read. Records are emitted
+on level changes, gaps >10 us, and at the start/end. No timestamps
+are invented for samples missed during interrupts.
+
+The end status is `ok`, `truncated`, `initial_low`, `no_trigger`,
+or `short`. A trigger value of 4294967295 means no trigger.
+A rejected request returns `$capture!,reject,<reason>`. A missing
+header/end or incorrect sequence/count means the transfer is incomplete.
+The point and status messages are diagnostic output only, not commands.
+
+### $capture,rx — passive timing measurement
+
+Host => bridge: `$capture,rx`. The bridge temporarily restarts TWAI
+in listen-only mode with the existing timing (no own frames, ACKs or
+error flags), waits for RXD activity for up to three seconds, samples
+for about 20 ms after the trigger, and restores normal mode before
+exporting. A capture can start in the middle of a frame.
+
+The capture protocol is unchanged, except the header is
+`$capture!,begin,rx`. If no RXD activity is detected, the device sends
+`$capture!,reject,no_rx_activity`. Reinitializing TWAI resets diagnostic
+counters and briefly interrupts regular receive forwarding. No timing
+or filter configuration is persisted.
+
 ## CAN Bus Filter Commands
 
 The WiFi bridge has a filter function. CAN bus systems typically communicate intensively and frequently. The filters can be used to reduce this data stream to the essentials. This protects the WiFi network and the host from unnecessary communication.

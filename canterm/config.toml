@@ -1,4 +1,4 @@
-ip = "192.168.178.42:1234"
+ip = "192.168.178.170:1234"
 
 [commands]
 generic = { help = "Receive generic datagrams", cmds = ["$pfilt,0,1**_****_****"] }

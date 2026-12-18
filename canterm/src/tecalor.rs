@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{collections::{BTreeMap, BTreeSet}, time::Instant};
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::{Block, List, ListItem}};
 
 use serde::Deserialize;
@@ -10,6 +10,7 @@ enum OutputFormat {
     Decimal,
     Bool,
     Hex,
+    Enum,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +38,8 @@ struct Parameter {
     unit: String,
     #[serde(default)]
     format: OutputFormat,
+    #[serde(default)]
+    values: BTreeMap<String, u16>,
     mask: Option<u16>,
     invalid: Option<u16>,
     #[serde(default = "default_timeout")]
@@ -65,7 +68,23 @@ impl Tecalor {
             color_eyre::eyre::ensure!(p.offset <= 5 && p.scale.is_finite(), "Invalid offset/scale: {}", p.name);
             color_eyre::eyre::ensure!(p.timeout > 0, "Timeout must be positive: {}", p.name);
             color_eyre::eyre::ensure!(p.mask != Some(0), "Empty mask: {}", p.name);
-            color_eyre::eyre::ensure!(p.format == OutputFormat::Decimal || p.scale == 1.0, "Bool/hex require scale 1: {}", p.name);
+            color_eyre::eyre::ensure!(p.format == OutputFormat::Decimal || p.scale == 1.0, "Bool/hex/enum require scale 1: {}", p.name);
+            if p.format == OutputFormat::Enum {
+                let mut raw_values = BTreeSet::new();
+                color_eyre::eyre::ensure!(
+                    !p.values.is_empty() && p.mask.is_none() && p.unit.is_empty()
+                        && p.write_min.is_none() && p.write_max.is_none()
+                        && p.values.iter().all(|(name, &raw)| {
+                            name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+                                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                                && raw != 0x8000 && p.invalid != Some(raw)
+                                && raw_values.insert(raw)
+                        }),
+                    "Invalid enum configuration: {}", p.name
+                );
+            } else {
+                color_eyre::eyre::ensure!(p.values.is_empty(), "Values require enum format: {}", p.name);
+            }
             match (p.receiver, p.index, p.poll_interval) {
                 (Some(r), Some(i), Some(period)) if corelib::elster::valid_unicast(r) && i != 0xfa && (1..=86400).contains(&period) && p.can_id.is_none() && p.prefix.is_none() => {},
                 (None,None,None) if !p.poll_enabled => {},
@@ -74,7 +93,13 @@ impl Tecalor {
                 }
             }
             if p.write_enabled {
-                color_eyre::eyre::ensure!(p.receiver.is_some() && p.index.is_some_and(|i| matches!(i, 0x0003 | 0x0005 | 0x0006 | 0x0007 | 0x0008 | 0x0013 | 0x0068)) && p.mask.is_none() && p.format == OutputFormat::Decimal && p.scale > 0.0 && p.write_min.zip(p.write_max).is_some_and(|(a,b)| a.is_finite() && b.is_finite() && a <= b), "Invalid write configuration: {}", p.name);
+                let numeric = p.receiver.is_some()
+                    && p.index.is_some_and(|i| matches!(i, 0x0003 | 0x0005 | 0x0006 | 0x0007 | 0x0008 | 0x0013 | 0x0068))
+                    && p.mask.is_none() && p.format == OutputFormat::Decimal && p.scale > 0.0
+                    && p.write_min.zip(p.write_max).is_some_and(|(a,b)| a.is_finite() && b.is_finite() && a <= b);
+                let enumerated = p.format == OutputFormat::Enum
+                    && p.receiver == Some(0x301) && p.index == Some(0x0112);
+                color_eyre::eyre::ensure!(numeric || enumerated, "Invalid write configuration: {}", p.name);
             }
             match (p.can_id, &p.prefix) {
                 (Some(id), Some(prefix)) if id <= 0x7ff && !prefix.is_empty() && prefix.len() <= p.offset => {},
@@ -112,7 +137,7 @@ impl Tecalor {
         for (p, value) in self.parameters.iter().zip(self.values.iter_mut()) {
             if p.can_id != Some(id) || !p.prefix.as_ref().is_some_and(|prefix| bytes.starts_with(prefix)) { continue; }
             let raw = u16::from_be_bytes([bytes[p.offset], bytes[p.offset + 1]]);
-            *value = if p.invalid == Some(raw) { None } else {
+            *value = if p.invalid == Some(raw) || (p.format == OutputFormat::Enum && raw == 0x8000) { None } else {
                 let raw = raw & p.mask.unwrap_or(u16::MAX);
                 let number = if p.unsigned || p.mask.is_some() || p.format != OutputFormat::Decimal {
                     raw as f64
@@ -122,16 +147,21 @@ impl Tecalor {
         }
     }
 
-    pub fn write_spec(&self, name: &str, value: f64, source: u16) -> Result<(u16,u16,u16),String> {
+    pub fn write_spec(&self, name: &str, value: &str, source: u16) -> Result<(u16,u16,u16),String> {
         let mut matches=self.parameters.iter().filter(|p|p.name==name);
         let p=matches.next().ok_or("Unknown parameter")?;
         if matches.next().is_some() || !p.write_enabled {return Err("Parameter not uniquely enabled for writing".into());}
-        if !value.is_finite() || value<p.write_min.unwrap() || value>p.write_max.unwrap() {return Err("Value outside configured range".into());}
-        let n=value/p.scale;
-        let rounded=n.round();
-        let (min,max)=if p.unsigned {(0.0,65535.0)} else {(-32768.0,32767.0)};
-        if !n.is_finite() || (n-rounded).abs()>1e-7 || rounded<min || rounded>max {return Err("Value not representable exactly".into());}
-        let raw=rounded as i32 as u16;
+        let raw = if p.format == OutputFormat::Enum {
+            *p.values.get(value).ok_or("Unknown enum value")?
+        } else {
+            let value = value.parse::<f64>().map_err(|_| "Invalid number")?;
+            if !value.is_finite() || value<p.write_min.unwrap() || value>p.write_max.unwrap() {return Err("Value outside configured range".into());}
+            let n=value/p.scale;
+            let rounded=n.round();
+            let (min,max)=if p.unsigned {(0.0,65535.0)} else {(-32768.0,32767.0)};
+            if !n.is_finite() || (n-rounded).abs()>1e-7 || rounded<min || rounded>max {return Err("Value not representable exactly".into());}
+            rounded as i32 as u16
+        };
         if raw==0x8000 || p.invalid==Some(raw) || p.receiver==Some(source) {return Err("Invalid value or receiver".into());}
         Ok((p.receiver.unwrap(),p.index.unwrap(),raw))
     }
@@ -163,17 +193,25 @@ impl Tecalor {
         now - time > timeout as f64
     }
 
+    fn display_value(p: &Parameter, raw: f64) -> String {
+        match p.format {
+            OutputFormat::Decimal => format!("{raw:.1}"),
+            OutputFormat::Bool => if raw != 0.0 { "EIN" } else { "AUS" }.to_owned(),
+            OutputFormat::Hex => format!("0x{:04X}", raw as u16),
+            OutputFormat::Enum => p.values.iter()
+                .find(|(_, value)| **value == raw as u16)
+                .map(|(name, _)| name.clone())
+                .unwrap_or_else(|| format!("0x{:04X}", raw as u16)),
+        }
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect) {
         let mut rows: Vec<ListItem> = self.parameters.iter().zip(self.values.iter()).map(|(p, value)| {
             let name = &p.name;
             match value {
                 Some((raw, time)) => {
                     let stale = Self::stale(self.now(), *time, p.timeout);
-                    let displayed = match p.format {
-                        OutputFormat::Decimal => format!("{raw:.1}"),
-                        OutputFormat::Bool => if *raw != 0.0 { "EIN" } else { "AUS" }.to_owned(),
-                        OutputFormat::Hex => format!("0x{:04X}", *raw as u16),
-                    };
+                    let displayed = Self::display_value(p, *raw);
                     let item = ListItem::new(format!("{name:<17} {displayed:>6} {}{}", p.unit, if stale { " !" } else { "" }));
                     if stale { item.yellow() } else { item.green() }
                 }
@@ -193,6 +231,53 @@ mod tests {
         let index = t.parameters.iter().position(|p| p.name == name)
             .unwrap_or_else(|| panic!("Missing parameter: {name}"));
         t.values[index].unwrap_or_else(|| panic!("Missing value: {name}")).0
+    }
+
+    #[test]
+    fn enum_mode_display_and_write() {
+        let mut t = Tecalor::from_toml(include_str!("../tecalor.toml")).unwrap();
+        let i = t.parameters.iter().position(|p| p.name == "Betriebsart").unwrap();
+        assert_eq!(t.poll_spec(i), Some((0x301, 0x0112, 60)));
+        for (name, raw) in [("aus", 0x0100), ("auto", 0x0b00), ("tag", 0x0300), ("nacht", 0x0400)] {
+            t.poll_value(i, raw);
+            assert_eq!(Tecalor::display_value(&t.parameters[i], value(&t, "Betriebsart")), name);
+            assert_eq!(t.write_spec("Betriebsart", name, 0x680).unwrap(), (0x301, 0x0112, raw));
+        }
+        t.poll_value(i, 0x0900);
+        assert_eq!(Tecalor::display_value(&t.parameters[i], value(&t, "Betriebsart")), "0x0900");
+        t.poll_value(i, 0x8000);
+        assert!(t.values[i].is_none());
+        for v in ["unknown", "0x0B00", "2816", "11"] {
+            assert!(t.write_spec("Betriebsart", v, 0x680).is_err());
+        }
+        assert!(t.write_spec("Betriebsart WPM", "auto", 0x680).is_err());
+        assert!(t.write_spec("Betriebsart", "auto", 0x301).is_err());
+        assert_eq!(t.write_spec("Raum SOLL Tag", "21.5", 0x680).unwrap(), (0x301, 5, 215));
+        assert!(t.write_spec("Raum SOLL Tag", "24.1", 0x680).is_err());
+        assert!(t.write_spec("Raum SOLL Tag", "21.55", 0x680).is_err());
+    }
+
+    #[test]
+    fn invalid_enum_config() {
+        let config = r#"
+[[parameter]]
+name = "mode"
+receiver = 0x301
+index = 0x0112
+format = "enum"
+poll_interval = 60
+write_enabled = true
+[parameter.values]
+auto = 0x0b00
+aus = 0x0100
+"#;
+        assert!(Tecalor::from_toml(config).is_ok());
+        assert!(Tecalor::from_toml(&config.replace("0x0100", "0x0b00")).is_err());
+        assert!(Tecalor::from_toml(&config.replace("0x0100", "0x8000")).is_err());
+        assert!(Tecalor::from_toml(&config.replace("0x301", "0x180")).is_err());
+        assert!(Tecalor::from_toml(&config.replace("0x0112", "0x0005")).is_err());
+        let readonly = Tecalor::from_toml(&config.replace("write_enabled = true", "write_enabled = false")).unwrap();
+        assert!(readonly.write_spec("mode", "auto", 0x680).is_err());
     }
 
     #[test]

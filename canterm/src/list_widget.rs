@@ -27,7 +27,7 @@ impl<const CAP: usize> ListWidget<CAP> {
         }
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: &Rect) {
+    pub fn render(&mut self, frame: &mut Frame, area: &Rect, footer: Option<&str>, decode: impl Fn(&str) -> String) {
         let line_count = area.height.saturating_sub(2) as usize;
         let start_idx = if self.content.len() > line_count {
             self.content.len() - line_count
@@ -38,7 +38,7 @@ impl<const CAP: usize> ListWidget<CAP> {
             .content
             .range(start_idx..)
             .map(|s| {
-                let mut item = ListItem::new(s.clone());
+                let mut item = ListItem::new(decode(s));
                 if s.len() >= 3 {
                     if &s.as_bytes()[..3] == b"<= " {
                         item = item.green();
@@ -46,6 +46,7 @@ impl<const CAP: usize> ListWidget<CAP> {
                     if &s.as_bytes()[..3] == b"=> " {
                         item = item.yellow();
                     }
+                    if s.starts_with("$fts,") { item = item.green(); }
                     if &s.as_bytes()[..3] == b"$rf" {
                         item = item.blue();
                     }
@@ -56,7 +57,9 @@ impl<const CAP: usize> ListWidget<CAP> {
                 item
             })
             .collect();
-        let content = List::new(content).block(Block::bordered().title(self.border_title));
+        let mut block = Block::bordered().title(self.border_title);
+        if let Some(footer) = footer { block = block.title_bottom(footer); }
+        let content = List::new(content).block(block);
         frame.render_widget(content, *area);
     }
 
@@ -74,6 +77,7 @@ pub struct ListWidgets<const CAP: usize> {
     cmd_widget: ListWidget<CAP>,
     pending: Vec<u8>,
     log: Option<File>,
+    capture: crate::capture::CaptureReceiver,
     pub tecalor: Tecalor,
     pub elster: crate::elster_table::ElsterTable,
     show_elster: bool,
@@ -83,13 +87,14 @@ pub struct ListWidgets<const CAP: usize> {
 impl<const CAP: usize> Default for ListWidgets<CAP> {
     fn default() -> Self {
         Self {
-            can_widget: ListWidget::new(" Received CAN Messages "),
+            can_widget: ListWidget::new(" CAN Data Traffic "),
             cmd_widget: ListWidget::new(" Commands and Messages "),
             pending: Vec::new(),
             log: None,
+            capture: Default::default(),
             tecalor: Tecalor::default(),
             elster: Default::default(),
-            show_elster: false,
+            show_elster: true,
             stats: Default::default(),
         }
     }
@@ -98,7 +103,25 @@ impl<const CAP: usize> Default for ListWidgets<CAP> {
 impl<const CAP: usize> ListWidgets<CAP> {
     pub fn toggle_elster(&mut self) {
         self.show_elster = !self.show_elster;
-        self.cmd_widget.add_item(format!("<Elster display: {}>", self.show_elster));
+    }
+
+    fn traffic_display(elster: &crate::elster_table::ElsterTable, enabled: bool, line: &str) -> String {
+        if enabled {
+            if let Some(decoded) = elster.describe(line) {
+                let prefix = if line.starts_with("$fts,") { "$fts" } else { "$rf" };
+                return format!("{prefix} {decoded}");
+            }
+        }
+        line.to_owned()
+    }
+
+    // Called after successful TCP submission, not after CAN acknowledgement.
+    pub fn sent(&mut self, line: &str) {
+        let line = line.trim_end();
+        self.cmd_widget.add_item(format!("<= {line}"));
+        if line.starts_with("$fts,") {
+            self.can_widget.add_item(line.to_owned());
+        }
     }
 
     pub fn cmd(&mut self) -> &mut ListWidget<CAP> {
@@ -106,8 +129,12 @@ impl<const CAP: usize> ListWidgets<CAP> {
     }
 
     pub fn render(&mut self, frame: &mut Frame, can_area: &Rect, cmd_area: &Rect) {
-        self.can_widget.render(frame, can_area);
-        self.cmd_widget.render(frame, cmd_area);
+        let elster = &self.elster;
+        let enabled = self.show_elster;
+        self.can_widget.render(frame, can_area,
+            Some(if enabled { " Elster Decoder " } else { " Raw " }),
+            |line| Self::traffic_display(elster, enabled, line));
+        self.cmd_widget.render(frame, cmd_area, None, str::to_owned);
     }
 }
 
@@ -123,7 +150,16 @@ impl<const CAP: usize> ListWidgets<CAP> {
 
     pub fn reset_receive(&mut self) {
         self.pending.clear();
+        if let Some(msg) = self.capture.interrupt("disconnected") {
+            self.cmd_widget.add_item(msg);
+        }
         self.tecalor.reset();
+    }
+
+    pub fn expire_capture(&mut self) {
+        if let Some(msg) = self.capture.expire() {
+            self.cmd_widget.add_item(msg);
+        }
     }
 
     pub fn log_event(&mut self, line: &str) -> io::Result<()> {
@@ -140,7 +176,7 @@ impl<const CAP: usize> ListWidgets<CAP> {
     pub fn replay_line(&mut self, line: &str, stamp: f64) -> io::Result<()> {
         self.tecalor.advance_replay(stamp);
         if let Some(tx) = line.strip_prefix("TX,") {
-            self.cmd_widget.add_item(format!("<= {tx}"));
+            self.sent(tx);
         } else {
             let mut bytes = line.as_bytes().to_vec();
             bytes.push(b'\n');
@@ -164,15 +200,20 @@ impl<const CAP: usize> ListWidgets<CAP> {
             self.pending.clear();
             let line = line.trim_end_matches('\r');
             self.log_event(line)?;
+            if stamp.is_none() {
+                let (handled, message) = self.capture.receive(line);
+                if let Some(message) = message { self.cmd_widget.add_item(message); }
+                if handled { continue; }
+            } else if line.starts_with("$cp,") {
+                // Replaying a recording must not generate a new capture file.
+                continue;
+            }
             events.push(line.to_owned());
             if line.starts_with("$rf,") {
                 let t = stamp.unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64());
                 self.stats.observe(line, t);
                 self.tecalor.receive(line);
-                let display = if self.show_elster {
-                    self.elster.describe(line).map(|d| format!("$rf {d}")).unwrap_or_else(|| line.to_owned())
-                } else { line.to_owned() };
-                self.can_widget.add_item(display);
+                self.can_widget.add_item(line.to_owned());
             } else {
                 let description = match line {
                     "$config!,current" => "Current configuration:",
@@ -206,6 +247,23 @@ mod tests {
         assert_eq!(widgets.cmd_widget.content[0], "=> $echo");
         widgets.receive(b"80,1,00\n").unwrap();
         assert_eq!(widgets.can_widget.content[1], "$rf,180,1,00");
+    }
+
+    #[test]
+    fn traffic_modes_and_replay() {
+        let mut widgets = ListWidgets::<300>::default();
+        widgets.elster = crate::elster_table::ElsterTable::from_toml(include_str!("../elster.toml")).unwrap();
+        assert!(widgets.show_elster);
+        let tx = "$fts,680,7,6101fa00050000";
+        widgets.sent(tx);
+        widgets.sent("$config?");
+        widgets.receive(b"$rf,301,7,d200fa000500d2\n").unwrap();
+        assert_eq!(widgets.can_widget.content.len(), 2);
+        assert!(ListWidgets::<300>::traffic_display(&widgets.elster, true, tx).contains("ESP>FEK"));
+        widgets.toggle_elster();
+        assert_eq!(ListWidgets::<300>::traffic_display(&widgets.elster, widgets.show_elster, tx), tx);
+        widgets.replay_line(&format!("TX,{tx}"), 1.0).unwrap();
+        assert_eq!(widgets.can_widget.content.len(), 3);
     }
 
     #[test]

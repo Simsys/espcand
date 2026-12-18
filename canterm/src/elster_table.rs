@@ -23,6 +23,11 @@ impl ElsterTable {
         Ok(Self { entries, ..Self::default() })
     }
     pub fn describe(&self, line: &str) -> Option<String> {
+        let tx;
+        let line = if let Some(rest) = line.strip_prefix("$fts,") {
+            tx = format!("$rf,{rest}");
+            tx.as_str()
+        } else { line };
         let t = decode_line(line)?;
         let receiver = t.receiver.or(t.broadcast).map(|v| format!("{v:03X}")).unwrap_or_else(|| "*".into());
         let sender_name = device_name(t.sender, self.own_can_id);

@@ -22,6 +22,7 @@ type Twai0 = TWAI0<'static>;
 
 pub struct Can {
     twai: Twai<'static, Async>,
+    timing: CanTiming,
 }
 
 impl Can {
@@ -43,7 +44,17 @@ impl Can {
         &mut self.twai
     }
 
+    fn change_mode(self, mode: TwaiMode) -> Self {
+        let timing = self.timing;
+        self.twai.stop();
+        Self::from_timing_mode(timing, mode)
+    }
+
     fn from_timing(t: CanTiming) -> Self {
+        Self::from_timing_mode(t, TwaiMode::Normal)
+    }
+
+    fn from_timing_mode(t: CanTiming, mode: TwaiMode) -> Self {
         let timing = TimingConfig { baud_rate_prescaler: t.prescaler, sync_jump_width: t.sjw, tseg_1: t.tseg1, tseg_2: t.tseg2, triple_sample: t.triple };
         let baud_rate = BaudRate::Custom(timing);
         let (peripheral, rx_pin, tx_pin) = unsafe {(
@@ -56,12 +67,13 @@ impl Can {
             rx_pin,
             tx_pin,
             baud_rate,
-            TwaiMode::Normal,
+            mode,
         ).into_async();
         let twai = twai_config.start();
 
         Self {
             twai,
+            timing: t,
         }
     }
 
@@ -101,8 +113,10 @@ pub async fn comm(
     can_tx_channel: &'static ComChannel,
     wifi_connection: &'static Signal<CriticalSectionRawMutex, bool>,
     new_can_bit_rate: &'static Signal<CriticalSectionRawMutex, CanTiming>,
+    capture_channel: &'static ComChannel,
 ) {
     info!("start can receive");
+    let trace = mk_static!(crate::capture::Trace, crate::capture::Trace::new());
     let mut is_connected = false;
     let mut next = Instant::now();
     let mut last_state = None;
@@ -193,7 +207,82 @@ pub async fn comm(
                 }
             }
             Either4::Fourth(tx_frame) => {
-                if let ComItem::FrameToSend(can_frame) = tx_frame {
+                if matches!(&tx_frame, ComItem::CaptureRx) {
+                    if !is_connected { continue; }
+                    // No request, ACK or error flag is sent by this controller
+                    // during the measurement. Other bus nodes remain active.
+                    can = can.change_mode(TwaiMode::ListenOnly);
+                    report(capture_channel, is_connected, CanDiagnostic::CaptureArmed);
+                    // While armed, a disconnect, timing change or another CAN
+                    // command must wake this task. Reject the frame that cancels
+                    // the measurement instead of executing it after a long wait.
+                    let outcome = select4(
+                        trace.receive_only(),
+                        wifi_connection.wait(),
+                        new_can_bit_rate.wait(),
+                        can_tx_channel.receive(),
+                    ).await;
+                    // Restore before exporting or reporting cancellation.
+                    match outcome {
+                        Either4::Third(timing) => {
+                            can = can.change_timing(timing);
+                            TIMING_APPLIED.signal(());
+                            report(capture_channel, is_connected, CanDiagnostic::CaptureRejected("timing_changed"));
+                        }
+                        other => {
+                            can = can.change_mode(TwaiMode::Normal);
+                            match other {
+                                Either4::First(Ok(())) => trace.export(None, capture_channel).await,
+                                Either4::First(Err(reason)) => {
+                                    report(capture_channel, is_connected, CanDiagnostic::CaptureRejected(reason));
+                                }
+                                Either4::Second(connected) => {
+                                    is_connected = connected;
+                                    report(capture_channel, is_connected, CanDiagnostic::CaptureRejected("connection_changed"));
+                                }
+                                Either4::Fourth(command) => {
+                                    report(capture_channel, is_connected, CanDiagnostic::CaptureRejected("cancelled"));
+                                    if let ComItem::FrameToSend(frame) | ComItem::CaptureFrame(frame) = command {
+                                        let id = match frame.id() {
+                                            embedded_can::Id::Standard(id) => u32::from(id.as_raw()),
+                                            embedded_can::Id::Extended(id) => id.as_raw(),
+                                        };
+                                        report(capture_channel, is_connected, CanDiagnostic::TxError(id, "capture_cancelled"));
+                                    }
+                                }
+                                Either4::Third(_) => unreachable!(),
+                            }
+                        }
+                    }
+                    bus_off_since = None;
+                    recovering = false;
+                    last_state = None;
+                    last_counts = [0; 8];
+                    last_ecc = 0;
+                    next = Instant::now();
+                    continue;
+                }
+                if matches!(&tx_frame, ComItem::CaptureCancel) {
+                    report(capture_channel, is_connected, CanDiagnostic::CaptureRejected("not_armed"));
+                    continue;
+                }
+                let capture = matches!(&tx_frame, ComItem::CaptureFrame(_));
+                if let ComItem::FrameToSend(can_frame) | ComItem::CaptureFrame(can_frame) = tx_frame {
+                    if capture {
+                        // Allow the measured Elster bitrate near 20 kbit/s, not just exactly 20 k.
+                        let t = can.timing;
+                        let clocks = u32::from(t.prescaler) * (1 + u32::from(t.tseg1) + u32::from(t.tseg2));
+                        let twai = can.twai();
+                        let reason = if !is_connected { Some("disconnected") }
+                            else if !(3800..=4200).contains(&clocks) { Some("requires_near_20k") }
+                            else if twai.is_bus_off() || twai.transmit_error_count() >= 128 || twai.receive_error_count() >= 128 {
+                                Some("controller_not_active")
+                            } else { None };
+                        if let Some(reason) = reason {
+                            report(capture_channel, is_connected, CanDiagnostic::CaptureRejected(reason));
+                            continue;
+                        }
+                    }
                     let id = match can_frame.id() {
                         embedded_can::Id::Standard(id) => u32::from(id.as_raw()),
                         embedded_can::Id::Extended(id) => id.as_raw(),
@@ -203,19 +292,34 @@ pub async fn comm(
                     } else {
                         EspTwaiFrame::new(can_frame.id(), can_frame.data())
                     };
+                    let mut captured = false;
                     let diagnostic = match frame {
                         None => CanDiagnostic::TxError(id, "invalid_frame"),
                         Some(_) if can.twai().is_bus_off() => CanDiagnostic::TxError(id, "busoff"),
-                        Some(frame) => match with_timeout(Duration::from_secs(1), can.twai().transmit_async(&frame)).await {
-                            Ok(Ok(())) => CanDiagnostic::TxOk(id),
-                            Ok(Err(e)) => CanDiagnostic::TxError(id, reason(e)),
-                            Err(_) => CanDiagnostic::TxError(id, "timeout"),
-                        },
+                        Some(frame) => {
+                            let result = if capture {
+                                captured = true;
+                                trace.transmit(&mut can, &frame).await
+                            } else {
+                                with_timeout(Duration::from_secs(1), can.twai().transmit_async(&frame)).await
+                            };
+                            match result {
+                                Ok(Ok(())) => CanDiagnostic::TxOk(id),
+                                Ok(Err(e)) => CanDiagnostic::TxError(id, reason(e)),
+                                Err(_) => CanDiagnostic::TxError(id, "timeout"),
+                            }
+                        }
                     };
                     if matches!(&diagnostic, CanDiagnostic::TxError(..)) {
                         error!("{diagnostic:?}");
                     }
-                    report(wifi_tx_channel, is_connected, diagnostic);
+                    if captured {
+                        // Send the normal TX result before the CSV trace begins.
+                        report(capture_channel, is_connected, diagnostic);
+                        trace.export(Some(can_frame), capture_channel).await;
+                    } else {
+                        report(wifi_tx_channel, is_connected, diagnostic);
+                    }
                 }
             }
         };

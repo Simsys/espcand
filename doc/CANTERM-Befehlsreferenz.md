@@ -76,6 +76,86 @@ Standard-IDs: 0 bis 0x7FF; Extended-IDs: 0 bis 0x1FFFFFFF. Nur gültige IDs und 
 
 **Hinweis:** An der Wärmepumpe nur verifizierte Telegramme senden. Bei Bitfehlern weitere Sendeversuche zunächst einstellen.
 
+#### Diagnose: TXD/RXD aufzeichnen
+
+```text
+capture,<ID>,<DLC>,<Daten>
+capture,123,7,11223344556677
+capture,680,7,6101fa000b0000
+```
+
+Der Befehl entspricht einem einzelnen `fts`-Auftrag mit zusätzlicher
+digitaler Aufzeichnung von TXD (GPIO3) und RXD (GPIO2). Nur Standard-
+Datenframes und 20 kbit/s werden akzeptiert. Der CAN-Controller muss
+error-active sein. Normale CAN-Wiederholungen bleiben möglich.
+
+CANterm speichert die Messung automatisch als `capture-<Zeit>-<Nr>.csv`
+im aktuellen Verzeichnis, auch ohne aktives Logging. Das Datenformat
+enthält eine gemeinsame Zeitachse in Mikrosekunden, beide Pegel und
+die maximale zeitliche Unsicherheit der jeweiligen Abtastung. Fünf
+Sekunden ohne weitere Messdaten oder ein TCP-Verbindungsabbruch führen
+zur Kennzeichnung einer begonnenen Datei als unvollständig.
+
+Zuerst am isolierten USB-CAN-Adapter testen, bei gestopptem Poller
+(`poll,stop`) und ohne Skript, Scanner oder Schreibvorgang. An der
+Wärmepumpe nur eine bestätigte Leseanfrage verwenden, keine Testdaten
+oder Schreibversuche. Bei Fehlern nicht wiederholt senden.
+
+Die Abtastung beginnt vor dem Sendeauftrag und endet etwa 10 ms nach
+dem ersten beobachteten dominanten TXD-Pegel bzw. nach spätestens
+ca. 25 ms. Der erste dominante TXD-Pegel muss bei aktivem Bus nicht der
+SOF des eigenen Frames sein (ACK oder Error Frame möglich).
+Interrupts bleiben aktiv; Lücken größer als 10 µs werden auch ohne
+Pegelwechsel gespeichert. Die Messung bildet keine analoge Busspannung
+ab und kann bei einer Unterbrechung kurze Pegelwechsel verpassen.
+
+CSV-Spalten:
+
+| Spalte | Bedeutung |
+|---|---|
+| sequence | Fortlaufende Nummer ab 0. |
+| time_us | Zeit seit Beginn der Messung in µs. |
+| txd | TXD-Pegel, 0 dominant, 1 rezessiv. |
+| rxd | RXD-Pegel, 0 dominant, 1 rezessiv. |
+| gap_us | Konservative Zeitspanne seit der vorherigen Abtastung; nicht Pulsdauer. |
+
+Die Kommentarzeilen am Dateianfang enthalten das gesendete Telegramm,
+Status, Triggerzeit und größte Abtastlücke. `complete=true` bedeutet
+vollständige Übertragung einer regulär beendeten Aufnahme, nicht
+Lückenfreiheit. Bei `initial_low`, `no_trigger`, `short` oder
+`truncated` ist die Aufnahme nur eingeschränkt auswertbar.
+Die Funktion verändert weder das CAN-Timing noch die Flash-Konfiguration.
+
+#### Passive Messung der Bus-Baudrate
+
+```text
+capture,rx
+```
+
+Der ESP wechselt vorübergehend in den TWAI-Listen-only-Modus. Während
+dieser Messung erzeugt er weder CAN-Sendetelegramme noch ACK- oder
+Error-Frames. Auf RXD-Aktivität wird bis zu drei Sekunden gewartet;
+danach werden ungefähr 20 ms digital aufgezeichnet. Je nach Buslast
+enthält die Aufzeichnung Teile eines oder mehrerer Telegramme.
+Der Telegrammanfang bzw. erste Puls kann fehlen oder verkürzt sein,
+weil der Trigger auf einen bereits niedrigen RXD-Pegel reagieren kann.
+Für die Baudratenbestimmung sind die inneren Flankenabstände maßgeblich.
+
+CANterm speichert die Aufnahme im bestehenden CSV-Format mit
+`# frame=rx`. Die Zeitstempel sind in µs; Bereiche mit Abtastlücken
+und der erste/letzte Puls sind bei der Bitdauerbestimmung auszuschließen.
+
+Anschließend (auch bei Timeout) wird der Controller mit dem zuvor
+aktiven Bittiming in den Normalmodus zurückgeschaltet. Das Timing
+im Flash bleibt unverändert. Die Neuinitialisierung setzt die
+CAN-Fehlerzähler zurück; die Weiterleitung normaler Empfangsframes
+ist während der Messung unterbrochen.
+
+Nur auf dem bestehenden Bus mit weiteren aktiven Teilnehmern verwenden:
+Der ESP bestätigt in Listen-only keine Telegramme. Poller, Scanner und
+Skripte vorher stoppen. Bei `no_rx_activity` war innerhalb der Wartezeit
+kein dominanter RXD-Pegel erkennbar; in diesem Fall entsteht keine CSV.
+
 ### 3.2 Baudrate und Bittiming einstellen
 
 | Befehl | Funktion |
@@ -200,7 +280,7 @@ Zähler für `canerr`: `bit`, `form`, `stuff`, `ack`, `other`, `arbitration` (Ar
 
 #### 4.1.1 Elster Interpretation
 
-F8 schaltet die Darstellung neu empfangener Telegramme zwischen Rohdaten und Elster-Interpretation um. `elster.toml` enthält die allgemeine "Elster-Tabelle". Das Log bleibt im Rohformat. Mehrwortwerte werden noch nicht zusammengesetzt.
+Das Fenster **CAN Data Traffic** zeigt empfangene (`$rf`, blau) und zum ESP übertragene CAN-Sendebefehle (`$fts`, grün), auch bei Skripten, Scans, Polling, Schreibzugriffen und Replay. Ein Sendebefehl ist noch keine CAN-Sendebestätigung; `$txok` und `$txerr` erscheinen weiterhin im Kommandofenster. Beim Start ist **Elster Decoder** aktiv. F8 schaltet die gesamte sichtbare Telegrammhistorie zwischen Elster-Interpretation und **Raw** um; der aktive Modus steht am unteren Fensterrand. Nicht dekodierbare Telegramme bleiben im Rohformat. `elster.toml` enthält die allgemeine "Elster-Tabelle". Das Log bleibt im Rohformat. Mehrwortwerte werden noch nicht zusammengesetzt.
 
 #### 4.1.2 Anlagenspezifische Interpretation und Funktion
 
@@ -267,7 +347,7 @@ Zeitstempel: Unix-Zeit in Sekunden mit drei Nachkommastellen, gemessen beim Empf
 | `replay,can.log,0` | Ohne zeitliche Wartezeiten |
 | F6 | Pause/Fortsetzen |
 | F7 | Stop |
-| F8 | Elster-Anzeige umschalten |
+| F8 | CAN Data Traffic: Elster Decoder / Raw |
 | `live` | Nach Ende/Stop wieder verbinden |
 
 Geschwindigkeit: 0 oder 0,01 bis 10000. Replay trennt die TCP-Verbindung und verarbeitet die aufgezeichneten Ereignisse lokal; keine CAN-Sendung. Nach Ende bleibt CANterm offline. Eingabeformat: Unix-Zeitstempel, Komma, Ereignis. Rückläufige Zeitstempel werden auf den bisherigen Zeitoffset begrenzt. ZIP-Dateien vorher entpacken. Die Verfallszeit der Live-Werte basiert weiterhin auf realer Zeit.
