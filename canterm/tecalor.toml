@@ -1,8 +1,9 @@
-# Byte offsets are zero-based. Missing CAN ID/prefix means unknown.
-# unsigned = false: signed 16-bit big endian; true: unsigned.
+# Tecalor TTF 10 cool: selected data points. Byte offsets are zero-based.
+# Passive values use CAN ID/prefix; active values use receiver/index.
+# compressor_runtime: hours inferred from WPM display; CAN differs by 3 h.
 
 [[parameter]]
-name = "Aussen IST"
+name = "outdoor_temperature"
 timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x0c]
@@ -13,29 +14,18 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Puffer SOLL *"
-timeout = 400
-can_id = 0x301
-prefix = [0x30, 0x00, 0x02]
-offset = 3
-unsigned = false
+name = "flow_temperature"
+receiver = 0x180
+index = 0x01d6
+poll_interval = 30
+poll_enabled = true
+timeout = 90
+invalid = 0x8000
 scale = 0.1
 unit = "°C"
-invalid = 0x8000
 
 [[parameter]]
-name = "Vorlauf SOLL"
-timeout = 540
-can_id = 0x301
-prefix = [0xc0, 0x01, 0x04]
-offset = 3
-unsigned = false
-scale = 0.1
-unit = "°C"
-invalid = 0x8000
-
-[[parameter]]
-name = "Ruecklauf IST"
+name = "return_temperature"
 timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x16]
@@ -46,7 +36,29 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Warmwasser IST"
+name = "source_temperature"
+receiver = 0x180
+index = 0x01d4
+poll_interval = 30
+poll_enabled = true
+timeout = 90
+invalid = 0x8000
+scale = 0.1
+unit = "°C"
+
+[[parameter]]
+name = "flow_target_temperature"
+timeout = 540
+can_id = 0x301
+prefix = [0xc0, 0x01, 0x04]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "dhw_temperature"
 timeout = 400
 can_id = 0x180
 prefix = [0x60, 0x79, 0x0e]
@@ -57,7 +69,7 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Warmwasser SOLL"
+name = "dhw_target_temperature"
 receiver = 0x180
 index = 0x0003
 poll_interval = 60
@@ -70,7 +82,18 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Raum SOLL eff."
+name = "room_temperature"
+timeout = 120
+can_id = 0x301
+prefix = [0xc0, 0x01, 0x11]
+offset = 3
+unsigned = false
+scale = 0.1
+unit = "°C"
+invalid = 0x8000
+
+[[parameter]]
+name = "room_effective_target_temperature"
 timeout = 540
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x12]
@@ -81,65 +104,7 @@ unit = "°C"
 invalid = 0x8000
 
 [[parameter]]
-name = "Raum IST"
-timeout = 120
-can_id = 0x301
-prefix = [0xc0, 0x01, 0x11]
-offset = 3
-unsigned = false
-scale = 0.1
-unit = "°C"
-invalid = 0x8000
-
-# Status: Verdichter and Ladepumpe confirmed on this installation.
-# Other interpretations marked ? remain provisional.
-# bool/hex use unsigned raw values; mask is applied after invalid check.
-# bool displays EIN if any selected bit is set.
-[[parameter]]
-name = "Ladepumpe"
-timeout = 400
-can_id = 0x180
-prefix = [0x60, 0x79, 0x53]
-format = "bool"
-mask = 0x0100
-
-[[parameter]]
-name = "WW-Anforderung?"
-timeout = 400
-can_id = 0x180
-prefix = [0x60, 0x79, 0x5e]
-format = "bool"
-mask = 0x0100
-
-[[parameter]]
-name = "Verdichter"
-timeout = 540
-can_id = 0x601
-prefix = [0x60, 0x01, 0x52]
-format = "bool"
-mask = 0x0100
-
-[[parameter]]
-name = "Relaisstatus"
-timeout = 400
-can_id = 0x180
-prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
-offset = 5
-format = "hex"
-
-[[parameter]]
-name = "WW-Ladung Bit4?"
-timeout = 400
-can_id = 0x180
-prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
-offset = 5
-format = "bool"
-mask = 0x0010
-
-# FEK 0x0075 = FEUCHTE in the general Elster table.
-# Relative humidity and scaling have not been independently verified.
-[[parameter]]
-name = "Raumfeuchte?"
+name = "room_humidity"
 timeout = 120
 can_id = 0x301
 prefix = [0xc0, 0x01, 0x75]
@@ -147,40 +112,10 @@ scale = 0.1
 unit = "%"
 invalid = 0x8000
 
-# Observed 0x01 reduced / 0x02 day; not the selected Auto/Manual mode.
-# Elster 0x0058 is named MISCHER_ZU in the general table.
 [[parameter]]
-name = "Heizstatus FEK?"
-timeout = 540
-can_id = 0x301
-prefix = [0xc0, 0x01, 0x58]
-format = "hex"
-
-# Elster 0x006e = HEIZKREIS_STATUS_PROGSTELL.
-[[parameter]]
-name = "Zeitprogramm?"
-timeout = 400
-can_id = 0x301
-prefix = [0x30, 0x00, 0x6e]
-format = "hex"
-
-# Candidate heating enable flag, not proof of compressor operation.
-[[parameter]]
-name = "Heizfreigabe?"
-timeout = 400
-can_id = 0x180
-prefix = [0x60, 0x79, 0xfa, 0x0a, 0x20]
-offset = 5
-format = "bool"
-mask = 0x0020
-
-# Active points verified by scans of this installation.
-# Polling starts only with poll,start. Writing requires explicit permission.
-
-[[parameter]]
-name = "Vorlauf IST"
+name = "hot_gas_temperature"
 receiver = 0x180
-index = 0x01d6
+index = 0x0265
 poll_interval = 30
 poll_enabled = true
 timeout = 90
@@ -189,9 +124,9 @@ scale = 0.1
 unit = "°C"
 
 [[parameter]]
-name = "Puffer SOLL"
+name = "dew_point_temperature"
 receiver = 0x180
-index = 0x01d5
+index = 0x0264
 poll_interval = 60
 poll_enabled = true
 timeout = 180
@@ -200,23 +135,12 @@ scale = 0.1
 unit = "°C"
 
 [[parameter]]
-name = "Quelle IST"
-receiver = 0x180
-index = 0x01d4
-poll_interval = 30
-poll_enabled = true
-timeout = 90
-invalid = 0x8000
-scale = 0.1
-unit = "°C"
-
-[[parameter]]
-name = "Warmwasser SOLL Einstellung"
+name = "dhw_temperature_setting"
 receiver = 0x180
 index = 0x0013
-poll_interval = 60
+poll_interval = 300
 poll_enabled = true
-timeout = 180
+timeout = 900
 invalid = 0x8000
 scale = 0.1
 unit = "°C"
@@ -225,12 +149,12 @@ write_min = 45.0
 write_max = 50.0
 
 [[parameter]]
-name = "Raum SOLL Tag"
+name = "room_day_target_temperature"
 receiver = 0x301
 index = 0x0005
-poll_interval = 60
+poll_interval = 300
 poll_enabled = true
-timeout = 180
+timeout = 900
 invalid = 0x8000
 scale = 0.1
 unit = "°C"
@@ -239,12 +163,12 @@ write_min = 15.0
 write_max = 24.0
 
 [[parameter]]
-name = "Raum SOLL Nacht"
+name = "room_night_target_temperature"
 receiver = 0x301
 index = 0x0008
-poll_interval = 60
+poll_interval = 300
 poll_enabled = true
-timeout = 180
+timeout = 900
 invalid = 0x8000
 scale = 0.1
 unit = "°C"
@@ -252,47 +176,67 @@ write_enabled = true
 write_min = 12.0
 write_max = 22.0
 
-# FEK program selector; "aus" is standby, not a power disconnect.
 [[parameter]]
-name = "Betriebsart"
+name = "operating_mode"
 receiver = 0x301
 index = 0x0112
 format = "enum"
-poll_interval = 60
-poll_enabled = true
-timeout = 180
-invalid = 0x8000
-write_enabled = true
-
-[parameter.values]
-aus = 0x0100
-auto = 0x0B00
-tag = 0x0300
-nacht = 0x0400
-
-[[parameter]]
-name = "Betriebsart WPM"
-receiver = 0x180
-index = 0x0112
-poll_interval = 60
-poll_enabled = true
-timeout = 180
-invalid = 0x8000
-unsigned = true
-format = "hex"
-
-[[parameter]]
-name = "Laufzeit WP1"
-receiver = 0x601
-index = 0x01c4
 poll_interval = 300
 poll_enabled = true
 timeout = 900
 invalid = 0x8000
-unsigned = true
+write_enabled = true
+
+[parameter.values]
+off = 0x0100
+auto = 0x0B00
+day = 0x0300
+night = 0x0400
 
 [[parameter]]
-name = "Fehlermeldung IWS"
+name = "cooling_enabled"
+receiver = 0x180
+index = 0x025F
+format = "enum"
+poll_interval = 300
+poll_enabled = true
+timeout = 900
+invalid = 0x8000
+write_enabled = true
+
+[parameter.values]
+off = 0x0000
+on = 0x0100
+
+[[parameter]]
+name = "charging_pump_running"
+timeout = 400
+can_id = 0x180
+prefix = [0x60, 0x79, 0x53]
+format = "bool"
+mask = 0x0100
+
+[[parameter]]
+name = "compressor_running"
+timeout = 540
+can_id = 0x601
+prefix = [0x60, 0x01, 0x52]
+format = "bool"
+mask = 0x0100
+
+[[parameter]]
+name = "compressor_runtime"
+receiver = 0x601
+index = 0x01c4
+poll_interval = 900
+poll_enabled = true
+timeout = 2700
+invalid = 0x8000
+unsigned = true
+unit = "h"
+
+[[parameter]]
+name = "error_code"
 receiver = 0x601
 index = 0x0001
 poll_interval = 60
@@ -300,4 +244,3 @@ poll_enabled = true
 timeout = 180
 invalid = 0x8000
 unsigned = true
-format = "hex"

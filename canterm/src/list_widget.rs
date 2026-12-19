@@ -117,7 +117,7 @@ impl<const CAP: usize> ListWidgets<CAP> {
 
     // Called after successful TCP submission, not after CAN acknowledgement.
     pub fn sent(&mut self, line: &str) {
-        let line = line.trim_end();
+        let line = crate::mqtt_upload::redacted(line.trim_end());
         self.cmd_widget.add_item(format!("<= {line}"));
         if line.starts_with("$fts,") {
             self.can_widget.add_item(line.to_owned());
@@ -163,6 +163,7 @@ impl<const CAP: usize> ListWidgets<CAP> {
     }
 
     pub fn log_event(&mut self, line: &str) -> io::Result<()> {
+        let line = crate::mqtt_upload::redacted(line);
         if let Some(log) = &mut self.log {
             let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
             if let Err(err) = writeln!(log, "{}.{:03},{line}", timestamp.as_secs(), timestamp.subsec_millis()) {
@@ -198,7 +199,7 @@ impl<const CAP: usize> ListWidgets<CAP> {
             }
             let line = String::from_utf8_lossy(&self.pending).into_owned();
             self.pending.clear();
-            let line = line.trim_end_matches('\r');
+            let line = crate::mqtt_upload::redacted(line.trim_end_matches('\r'));
             self.log_event(line)?;
             if stamp.is_none() {
                 let (handled, message) = self.capture.receive(line);

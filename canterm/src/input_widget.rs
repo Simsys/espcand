@@ -30,8 +30,11 @@ impl InputWidget {
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: &Rect) {
-        let input =
-            Paragraph::new(self.input.as_str()).block(Block::bordered().title(" User Input "));
+        let shown = if crate::mqtt_upload::is_password(&self.input) {
+            let prefix = self.input.find("mqtt,password,").map(|i| i + "mqtt,password,".len()).unwrap_or(self.input.len());
+            format!("{}{}", &self.input[..prefix], "*".repeat(self.input[prefix..].chars().count()))
+        } else { self.input.clone() };
+        let input = Paragraph::new(shown).block(Block::bordered().title(" User Input "));
         frame.render_widget(input, *area);
         frame.set_cursor_position(Position::new(
             area.x + self.character_index as u16 + 1,

@@ -305,3 +305,218 @@ Example:
 ```
 <= $save
 ```
+
+## MQTT configuration and publisher
+
+The original TCP port remains available in either selected mode.
+MQTT configuration commands are UTF-8 lines starting with `$`, terminated
+by LF (CRLF also accepted). A line may contain at most 224 bytes excluding
+line ending. No embedded control characters. The old CAN commands remain
+unchanged.
+
+- `$mode?` / `$mode,analysis` / `$mode,mqtt`: respond with `$mode!,analysis`
+  or `$mode!,mqtt`. The chosen mode enables/disables the independent MQTT task; CANterm remains available.
+- `$mqtt?`: mode, host, port, user, password_set, client_id, topic, own_id, count,
+  followed by `$mqtt!,end`.
+- `$mqtt,status?`: `$mqtt!,status,<state>,<last_error>,<attempts>,<connections>,<test_acks>`.
+  Counters since boot. Connections count accepted CONNACKs; test_acks counts
+  PUBACKs for the test topic. States: disabled, no_host, no_user, starting,
+  waiting_network, resolving, connecting, handshake, connected, retry.
+  last_error is a short reason code or none, never a credential.
+- `$mqtt,discovery`: queue Home Assistant discovery reannouncement; returns
+  `$mqtt!,discovery,queued` or `$mqtt!,discovery,not_connected`.
+- `$mqtt,test`: queue a test publication, returns `$mqtt!,test,queued` or
+  `$mqtt!,test,not_connected`. Multiple queued requests may be coalesced.
+- `$mqtt,host,<host>` (96 bytes), `$mqtt,port,<1..65535>`,
+  `$mqtt,user,<user>` (64), `$mqtt,password,<password>` (96),
+  `$mqtt,client_id,<id>` (48), `$mqtt,topic,<prefix>` (80),
+  `$mqtt,own_id,<hex>` (default 680; not a known heat-pump node or broadcast).
+  Setters respond with `$mqtt!,ok`. Password consumes the rest of the line
+  (commas and dollar signs accepted; no control characters); other fields
+  disallow commas and dollar signs. Username/password may be empty. A password without a username leaves the client inactive (no_user). Changes take effect without save; save persists them.
+- `$mqtt,clear`: restore broker settings to defaults, including empty
+  credentials: `$mqtt!,cleared`. Points, own CAN address and mode remain unchanged.
+- `$mqtt-data?`: `$mqtt-data!,count,<n>,32`, then one canonical
+  `$mqtt-data,...` row per point, finally `$mqtt-data!,end`.
+- `$mqtt-data,count?`: `$mqtt-data!,count,<n>,32`.
+- `$mqtt-data,delete,<name>`: remove one row; `$mqtt-data!,deleted`.
+- `$mqtt-data,clear`: remove all rows; `$mqtt-data!,cleared`.
+
+### Broker transport
+
+MQTT 3.1.1 over a second TCP socket, no TLS. IPv4/DNS A resolution,
+clean session; configured client ID must be unique. CONNECT supplies a
+retained QoS 1 last will on <prefix>/availability with payload offline.
+After CONNACK, the client publishes retained offline to the same topic, then
+retained online only after all point states/validities have been refreshed.
+<prefix>/test receives a non-retained integer count only on mqtt,test.
+The retained <prefix>/connection gives counters since boot and last disconnect
+reason on every successful MQTT connection. QoS 1 publications use matching PUBACK.
+PINGREQ/PINGRESP every 10 seconds, MQTT keepalive 30 seconds; 5 s I/O
+timeout, 8 s TCP connect timeout per address, retry after 5 s.
+Settings/mode change cancels the old stream, whose TCP abort triggers
+the broker last will when the broker detects disconnection.
+Heating data is published retained with QoS 1 to `<prefix>/data/<name>`
+and validity to `<prefix>/valid/<name>` (online/offline). Data is published
+on change and reconnect; validity is sent only on a validity transition or
+initial/reconnect/configuration refresh. Invalid/expired values set validity offline and
+clear the retained data topic. A consumer must check both global availability
+and point validity. Home Assistant single-component retained discovery is
+published automatically. The client subscribes to `<prefix>/set/+` for
+validated write commands. No new
+MQTT crate is required: the bounded corelib wire codec implements
+only the above packet subset; clean-session reconnect discards in-flight
+packets instead of recovering QoS 1 sessions.
+
+### Data point definitions
+
+Every field is required, including empty unit and '-' placeholders.
+CAN IDs, index, prefix, invalid sentinel, mask and enum raw values are hex
+without 0x; offsets, intervals and timeouts are decimal. Names use ASCII
+letters, digits and underscore, beginning with a letter, up to 40 bytes.
+
+```text
+$mqtt-data,passive,<name>,<can_id>,<prefix>,<offset>,<format>,<scale>,<unit>,<timeout>,<invalid>,<mask>,<values>,<access>,<min>,<max>
+$mqtt-data,poll,<name>,<receiver>,<index>,<period>,<format>,<scale>,<unit>,<timeout>,<invalid>,<mask>,<values>,<access>,<min>,<max>
+```
+
+Format: i16, u16, bool, hex, enum. Scale: positive finite decimal
+(multiplied by the raw value); bool/hex/enum require scale 1. Unit:
+UTF-8, max 12 bytes, empty allowed. Passive prefix: nonempty even number
+of hex digits fitting before byte offset (0-based, max 5 for 7-byte
+Elster frames). Active period and timeout in seconds (1..86400).
+Invalid and mask: hex or '-', nonzero mask. Enum values: up to eight
+unique name=hex pairs separated by semicolons, names max 16 bytes.
+Non-enum uses '-' for values. Access: r or rw. Minimum and maximum
+are physical units, or '-' for read-only and enum points. Writable
+definitions must be within the independently validated whitelist:
+180/0013 45..50 °C, 301/0005 15..24 °C,
+301/0008 12..22 °C (scale 0.1); 301/0112 off=0100,auto=0b00,
+day=0300,night=0400; 180/025f off=0000,on=0100.
+This metadata controls acquisition, formatting and write authorization.
+Passive records match the configured ID and byte prefix on standard seven-byte
+data frames. Active records require a matching Elster read response (sender,
+receiver, index, response command) within 2 seconds of a successful request.
+Autonomous requests only run in MQTT mode with a connected broker, no CANterm
+connection, controller active and timing near 20 kbit/s. The scheduler checks
+for due work every 5 ms, without the previous 600 ms spacing, 11% bus-load
+limit or fixed two-second guard. One outstanding read at a time: after its
+matching response, the next request can be sent at the next scheduler tick.
+Only an unanswered request waits for the 2 s timeout. CANterm sends are
+blocked only while an autonomous read really is pending. Actual TX failure
+uses a short 100 ms backoff; CAN bus-off/error-passive gates remain.
+Invalid raw values, unknown enum values and expired points have no payload.
+
+```text
+$mqtt-data,passive,outdoor_temperature,180,60790c,3,i16,0.1,°C,400,8000,-,-,r,-,-
+$mqtt-data,passive,compressor_running,601,600152,3,bool,1,,540,-,0100,-,r,-,-
+$mqtt-data,poll,room_day_target_temperature,301,0005,300,i16,0.1,°C,900,8000,-,-,rw,15,24
+$mqtt-data,poll,operating_mode,301,0112,300,enum,1,,900,8000,-,off=0100;auto=0b00;day=0300;night=0400,rw,-,-
+```
+
+Each standalone definition adds/replaces the named row and responds
+`$mqtt-data!,ok`. Maximum 32 unique points.
+
+### Transactional upload
+
+1. `$mqtt-data,begin,<count>[,<own_id>]` -> `$mqtt-data!,ready`.
+2. Each unique definition -> `$mqtt-data!,staged,<n>` (1-based).
+3. `$mqtt-data,commit` -> `$mqtt-data!,committed` only if count matches.
+   Then and only then, the complete list and optional own address replace the old settings.
+4. `$mqtt-data,abort` -> `$mqtt-data!,aborted`. Disconnect, invalid row,
+   duplicate, unexpected command or count error cancels staging.
+   Invalid MQTT command returns `$mqtt!,error` without echoing input.
+
+The client must await each acknowledgement. The staged list is never saved.
+Use `$save` after commit to persist the complete current configuration.
+
+### Flash format
+
+The espcfg partition begins at 0x310000, length 0x6000, in the existing
+4 MiB flash layout after ota_1. Two 0x3000-byte slots hold magic/version,
+generation, CRC32, legacy CAN snapshot and MQTT rows. Save writes and reads
+back the inactive slot; boot selects the newest valid slot. If none is
+valid, the firmware loads the old CAN-only snapshot at NVS_BASE_ADDRESS
+with MQTT defaults. Config queries include mode and MQTT fields and compare
+the complete settings; password is never returned, only password_set.
+No other independent save command exists. Clearing settings affects RAM
+until save; old slots can retain previous credentials. The command TCP
+connection and storage are not encrypted; use only a trusted LAN.
+An optional `$mqtt,own_id,<hex>` row follows the topic in the saved image.
+Older snapshots without that row still load (address 680); new snapshots
+saved with a non-default own address require the updated decoder.
+
+### Home Assistant discovery
+
+For each configured definition, publish a retained QoS 1 JSON object to
+`homeassistant/<domain>/espcand_<factory-mac-hex>_<point-name>/config`.
+Read-only domains are binary_sensor for bool and sensor otherwise. Writable
+points use number for temperature, select for operating mode and switch for
+cooling enable (or select for restricted enum definitions). All objects share the
+same device identifier espcand_<factory-mac-hex>, name Tecalor TTF10.
+The unique_id adds the point name to that device identifier. Writable entities
+use <prefix>/set/<point-name> as command topic, with optimistic and retain false.
+Their availability additionally depends on <prefix>/write_available. Previous
+read-only sensor discovery topics for writable points are removed on announcement.
+
+State topic is <prefix>/data/<point-name>. Availability is an array of
+<prefix>/availability and <prefix>/valid/<point-name>, with availability_mode
+all and default online/offline payloads. Binary sensors accept lowercase
+on/off. Enum sensors use options derived from the definition. Numeric
+sensors use the configured unit; temperature/humidity measurement classes are
+set where applicable. Runtime duration has no total_increasing class until
+rollover semantics are known. The default_entity_id uses the lower-case point
+name with tecalor_ prefix; HA may preserve a previous/custom ID.
+
+Discovery is sent after each connection, on configuration generation change
+and on $mqtt,discovery. Larger PUBLISH packets are streamed as one prefix and
+one payload, still exactly one pending PUBACK. The original 512-byte binary
+packet buffer is unchanged. The discovery JSON is independently bounded at
+1536 bytes. No new persistent fields. A RAM registry tracks attempted topics:
+when a point disappears or changes platform, an empty retained payload is
+sent before forgetting the old topic. The registry does not survive reboot;
+stale retained configs from offline deletions/old brokers may need manual
+cleanup. No subscription to homeassistant/status is required while broker
+retained messages survive; the manual reannouncement command is available.
+
+
+### MQTT writes
+
+Only configured rw points in the independent whitelist above are accepted.
+For the standard configuration, command topics and payloads are:
+
+| Topic (relative to prefix) | Payload |
+|---|---|
+| set/dhw_temperature_setting | 45..50 °C, step 0.1 |
+| set/room_day_target_temperature | 15..24 °C, step 0.1 |
+| set/room_night_target_temperature | 12..22 °C, step 0.1 |
+| set/operating_mode | off, auto, day, night |
+| set/cooling_enabled | on, off |
+
+Use plain UTF-8 payloads (no JSON quotes), QoS 0 or 1, retain=false.
+Stored retained replay and packets flagged DUP are rejected. MQTT 3.1.1 does
+not expose the original publisher's RETAIN flag for live subscription traffic.
+Restrict broker ACLs for publishing set/+ to trusted clients; the ESP needs
+subscribe permission on set/+ and publish permission on write_available,
+write_result, connection and the number/select/switch discovery topics. If subscription
+is denied, read-only telemetry continues and writes remain disabled.
+
+Only one write is admitted at a time; the CAN gate remains. Send exactly
+one write frame, with neither a preceding read nor an immediate readback.
+After successful CAN TX the commanded value becomes the state; the normal
+periodic poll resumes at its configured interval and corrects it if needed.
+TX success confirms delivery at the CAN link layer, not that the addressed
+application applied the value. No automatic write retry. Queued work has a
+20 s deadline; CANterm connection, configuration change or MQTT disconnect
+cancel it. A failed or cancelled in-flight send cannot guarantee rollback.
+
+Retained <prefix>/write_available reports online/offline for the write gate.
+Retained <prefix>/write_result reports name,status[,raw_hex], e.g.
+room_day_target_temperature,sent,00D7. MQTT PUBACK is only a transport
+acknowledgment; sent indicates successful CAN TX, not application confirmation. The result is a last-result diagnostic,
+not a transaction history. Old retained results are cleared on a cold start.
+
+The default list now has 21 points. Upload the new tecalor.toml and save it
+to remove buffer_target_temperature from an existing flash configuration.
+The removed legacy sensor discovery and retained data/valid topics are cleaned
+up even if the ESP has restarted.

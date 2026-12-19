@@ -12,8 +12,11 @@ use esp_radio::wifi::{
 use embedded_io_async::Write;
 use log::{error, info, warn};
 
-use crate::ComChannel;
-use corelib::{ComItem, DeSer, Error, RxBuffer, Serialize};
+use crate::{ComChannel, ConfigReplies, WifiRequests, WifiRequest};
+use corelib::{ComItem, DeSer, Error, Serialize};
+use corelib::mqtt_config::Framer;
+
+pub static DISCONNECTED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 const SSID: &str = env!("SSID");
 const PASSWORD: &str = env!("PASSWORD");
@@ -21,14 +24,13 @@ const PASSWORD: &str = env!("PASSWORD");
 #[embassy_executor::task]
 pub async fn comm(
     stack: Stack<'static>,
-    wifi_rx_channel: &'static ComChannel,
+    wifi_rx_channel: &'static WifiRequests,
     wifi_tx_channel: &'static ComChannel,
+    config_replies: &'static ConfigReplies,
     wifi_connection: &'static Signal<CriticalSectionRawMutex, bool>,
 ) {
     let rx_buffer = mk_static!([u8; 4096], [0; 4096]);
     let tx_buffer = mk_static!([u8; 4096], [0; 4096]);
-    let mut rxbuf = RxBuffer::<2048>::default();
-    //let mut txbuf = [0_u8; 4096];
     wifi_connection.signal(false);
 
     loop {
@@ -58,58 +60,68 @@ pub async fn comm(
         wifi_connection.signal(true);
         info!("Received connection from {:?}", socket.remote_endpoint());
 
-        loop {
-            if !socket.may_recv() {
-                wifi_connection.signal(false);
-                socket.abort();
-                warn!("Connection closed");
-                break;
-            }
-
-            match socket_write_read(&mut socket, wifi_rx_channel, wifi_tx_channel, &mut rxbuf).await
-            {
-                Ok(()) => (),
-                Err(error) => wifi_tx_channel.send(ComItem::Error(error)).await,
-            }
-        }
-    }
-}
-
-async fn socket_write_read(
-    socket: &mut TcpSocket<'static>,
-    wifi_rx_channel: &'static ComChannel,
-    wifi_tx_channel: &'static ComChannel,
-    rxbuf: &mut RxBuffer<2048>,
-) -> Result<(), Error> {
-    let socket_write = async { wifi_tx_channel.receive().await };
-    let socket_read = async { (socket.read(rxbuf.en_mut_block()).await).unwrap_or_default() };
-
-    // Wait for both and handle first event
-    match select(socket_write, socket_read).await {
-        Either::First(com_item) => {
-            let ser = com_item.serialize();
-            match socket.write_all(ser.as_slice()).await {
-                Ok(()) => (),
-                Err(_) => error!("Socket write error"),
-            };
-        }
-        Either::Second(n) => {
-            rxbuf.set_head(n);
-            loop {
-                let mut de_ser = DeSer::<50>::default();
-                match rxbuf.read(&mut de_ser) {
-                    Ok(()) => (),
-                    Err(e) => match e {
-                        Error::BufIsEmpty => return Ok(()),
-                        _ => return Err(e),
-                    },
+        let mut framer = Framer::default();
+        let mut read_buf = [0u8; 512];
+        {
+            // Independent TCP reader/writer: a batch of commands cannot deadlock
+            // against a full reply channel. Both are cancelled on disconnect.
+            let (mut reader, mut writer) = socket.split();
+            let receive = async {
+                loop {
+                    let n = match reader.read(&mut read_buf).await {
+                        Ok(n) if n != 0 => n,
+                        _ => break,
+                    };
+                    for &byte in &read_buf[..n] {
+                        if let Some(result) = framer.push(byte) {
+                            let request = match result {
+                                Ok(line) if crate::mqtt::is_command(&line) => WifiRequest::Mqtt(line),
+                                Ok(line) => {
+                                    let mut bytes = corelib::mqtt_config::Line::new();
+                                    let item = if bytes.push_str(&line).is_ok() && bytes.push('\n').is_ok() {
+                                        DeSer::<50>::from_slice(bytes.as_bytes())
+                                            .and_then(|mut d| ComItem::deserialize(&mut d))
+                                    } else { Err(Error::BufIsFull) };
+                                    WifiRequest::Legacy(item.unwrap_or_else(ComItem::Error))
+                                }
+                                Err(e) => WifiRequest::Legacy(ComItem::Error(e)),
+                            };
+                            wifi_rx_channel.send(request).await;
+                        }
+                    }
                 }
-                let item = ComItem::deserialize(&mut de_ser)?;
-                wifi_rx_channel.send(item).await;
-            }
+            };
+            let transmit = async {
+                loop {
+                    let result = match select(config_replies.receive(), wifi_tx_channel.receive()).await {
+                        Either::First(line) => {
+                            if writer.write_all(line.as_bytes()).await.is_err() { break; }
+                            writer.write_all(b"\n").await
+                        }
+                        Either::Second(item) => writer.write_all(item.serialize().as_slice()).await,
+                    };
+                    if result.is_err() { break; }
+                }
+            };
+            select(receive, transmit).await;
         }
-    };
-    Ok(())
+        wifi_connection.signal(false);
+        socket.abort();
+        warn!("Connection closed");
+
+        // Let main process all queued requests and discard an incomplete upload
+        // before accepting another client. Drain replies so main cannot block.
+        let disconnect = async {
+            wifi_rx_channel.send(WifiRequest::Disconnected).await;
+            DISCONNECTED.wait().await;
+        };
+        let drain = async {
+            loop { select(config_replies.receive(), wifi_tx_channel.receive()).await; }
+        };
+        select(disconnect, drain).await;
+        while config_replies.try_receive().is_ok() {}
+        while wifi_tx_channel.try_receive().is_ok() {}
+    }
 }
 
 pub fn station_config() -> Config {

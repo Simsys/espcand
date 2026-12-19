@@ -6,9 +6,12 @@ mod can;
 mod capture;
 mod config;
 mod init;
+mod mqtt;
+mod mqtt_client;
+mod telemetry;
 mod wifi;
 
-use corelib::ComItem;
+use corelib::{ComItem, Serialize};
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, Either};
 use embassy_time::Instant;
@@ -32,21 +35,28 @@ async fn main(spawner: Spawner) -> ! {
         can_tx_channel,
         wifi_rx_channel,
         wifi_tx_channel,
+        config_replies,
         wifi_connection,
         sig_can_bit_rate,
         mut config,
     ) = init();
 
     config.load();
+    static TELEMETRY: static_cell::StaticCell<telemetry::Telemetry> = static_cell::StaticCell::new();
+    let telemetry = &*TELEMETRY.init_with(telemetry::Telemetry::new);
+    telemetry.configure(config.mqtt);
+    mqtt_client::configure(mqtt_client::Settings::from_config(config.mqtt));
     let can = can.change_timing(config.timing());
 
     spawner.spawn(wifi::connection(controller).unwrap());
     spawner.spawn(wifi::net_task(runner).unwrap());
+    spawner.spawn(mqtt_client::run(stack, telemetry).unwrap());
     spawner
         .spawn(wifi::comm(
             stack,
             wifi_rx_channel,
             wifi_tx_channel,
+            config_replies,
             wifi_connection,
         ).unwrap());
     spawner
@@ -57,8 +67,10 @@ async fn main(spawner: Spawner) -> ! {
             wifi_connection,
             sig_can_bit_rate,
             wifi_tx_channel,
+            telemetry,
         ).unwrap());
 
+    let mut upload = mqtt::Upload::new();
     loop {
         let can_receive = async { can_rx_channel.receive().await };
         let wifi_receive = async { wifi_rx_channel.receive().await };
@@ -74,7 +86,24 @@ async fn main(spawner: Spawner) -> ! {
                     wifi_tx_channel.send(com_item).await;
                 }
             }
-            Either::Second(com_item) => {
+            Either::Second(request) => {
+                let com_item = match request {
+                    WifiRequest::Disconnected => {
+                        upload.cancel();
+                        wifi::DISCONNECTED.signal(());
+                        continue;
+                    }
+                    WifiRequest::Mqtt(line) => {
+                        mqtt::handle(&mut *config.mqtt, &mut upload, &line, config_replies, telemetry).await;
+                        continue;
+                    }
+                    WifiRequest::Legacy(item) => item,
+                };
+                if upload.active() {
+                    upload.cancel();
+                    mqtt::send(config_replies, "$mqtt!,error").await;
+                    continue;
+                }
                 match com_item {
                     ComItem::CanBitRate(can_bit_rate) => config.set_can_bit_rate(can_bit_rate).await,
                     ComItem::CanTiming(t) => {
@@ -95,20 +124,21 @@ async fn main(spawner: Spawner) -> ! {
                         let saved = config.read_saved();
                         let query_current = matches!(com_item, ComItem::ConfigQuery);
                         let status = match &saved {
-                            Ok(s) if *s == current => "unchanged",
+                            Ok(s) if *s == current && *config.saved_mqtt == *config.mqtt => "unchanged",
                             Ok(_) => "unsaved",
                             Err(corelib::Error::FlashStorageError) => "flash_read_error",
                             Err(_) => "no_valid_saved_config",
                         };
                         let snapshot = if query_current { Some(&current) } else { saved.as_ref().ok() };
-                        wifi_tx_channel.send(ComItem::ConfigStatus(if query_current { "current" } else { "saved" })).await;
+                        config_reply(config_replies, ComItem::ConfigStatus(if query_current { "current" } else { "saved" })).await;
                         if let Some(s) = snapshot {
-                            wifi_tx_channel.send(ComItem::CanTimingStatus(s.timing)).await;
-                            for f in &s.positive { wifi_tx_channel.send(ComItem::PFilter(*f)).await; }
-                            for f in &s.negative { wifi_tx_channel.send(ComItem::NFilter(*f)).await; }
+                            config_reply(config_replies, ComItem::CanTimingStatus(s.timing)).await;
+                            for f in &s.positive { config_reply(config_replies, ComItem::PFilter(*f)).await; }
+                            for f in &s.negative { config_reply(config_replies, ComItem::NFilter(*f)).await; }
+                            mqtt::describe(if query_current { &*config.mqtt } else { &*config.saved_mqtt }, config_replies, true).await;
                         }
-                        wifi_tx_channel.send(ComItem::ConfigStatus(status)).await;
-                        wifi_tx_channel.send(ComItem::ConfigStatus("end")).await;
+                        config_reply(config_replies, ComItem::ConfigStatus(status)).await;
+                        config_reply(config_replies, ComItem::ConfigStatus("end")).await;
                     }
                     ComItem::ClearFilters => {
                         config.pfilters().clear();
@@ -143,5 +173,12 @@ async fn main(spawner: Spawner) -> ! {
                 }
             }
         };
+    }
+}
+
+async fn config_reply(channel: &ConfigReplies, item: ComItem) {
+    let serialized = item.serialize();
+    if let Ok(text) = core::str::from_utf8(serialized.as_slice()) {
+        mqtt::send(channel, text.trim_end_matches('\n')).await;
     }
 }

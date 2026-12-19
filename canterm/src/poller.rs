@@ -1,5 +1,5 @@
 use std::time::{Duration, Instant};
-use corelib::{elster::{encode_read, Format, Telegram}, elster_tx::{Decision, TxControl}};
+use corelib::{elster::{encode_read, Format, Telegram}, elster_tx::TxControl};
 use crate::{config::ElsterTxConfig, tecalor::Tecalor};
 
 #[derive(Debug)]
@@ -53,11 +53,9 @@ impl Poller {
         });
         let Some((i,receiver,index,interval))=candidate else {control.cancel_wait();return Ok(None);};
         if receiver==source { self.stop(); return Err("Poll stopped: receiver equals own CAN ID".into()); }
-        match control.decision(ms,cfg.min_interval_ms,cfg.busload_window_ms,cfg.bitrate,cfg.busload_limit_percent,cfg.max_busload_wait_ms) {
-            Decision::Interval | Decision::Busy => return Ok(None),
-            Decision::BusyLimit => { self.busy+=1; self.due[i]=Some(now+Duration::from_secs(interval)); self.cursor=(i+1)%n; control.cancel_wait(); return Err("Poll: skipped due to bus load".into()); }
-            Decision::Ready => {}
-        }
+        // A regular poll only sends one due read at a time. CAN arbitration
+        // controls bus access; scanner-specific pacing is not needed here.
+        control.cancel_wait();
         let f=encode_read(source,receiver,index,Format::Long).ok_or("Invalid poll request")?;
         let request=Telegram::decode(source,f.data()).ok_or("Invalid poll telegram")?;
         let data=f.data().iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("");

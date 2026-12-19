@@ -17,6 +17,13 @@ use corelib::*;
 use crate::{can::Can, config::Config};
 
 pub type ComChannel = Channel<NoopRawMutex, ComItem, 128>;
+pub enum WifiRequest {
+    Legacy(ComItem),
+    Mqtt(corelib::mqtt_config::Line),
+    Disconnected,
+}
+pub type WifiRequests = Channel<NoopRawMutex, WifiRequest, 4>;
+pub type ConfigReplies = Channel<NoopRawMutex, corelib::mqtt_config::Line, 4>;
 const CAN_BAUDRATE: &str = env!("CAN_BAUDRATE");
 
 #[allow(clippy::type_complexity)]
@@ -27,8 +34,9 @@ pub fn init() -> (
     Can,
     &'static ComChannel,
     &'static ComChannel,
+    &'static WifiRequests,
     &'static ComChannel,
-    &'static ComChannel,
+    &'static ConfigReplies,
     &'static Signal<CriticalSectionRawMutex, bool>,
     &'static Signal<CriticalSectionRawMutex, CanTiming>,
     Config,
@@ -56,7 +64,7 @@ pub fn init() -> (
     let (stack, runner) = embassy_net::new(
         wifi_interface,
         config,
-        mk_static!(StackResources<3>, StackResources::<3>::new()),
+        mk_static!(StackResources<5>, StackResources::<5>::new()),
         seed,
     );
 
@@ -70,7 +78,8 @@ pub fn init() -> (
 
     let can_rx_channel = &*mk_static!(ComChannel, ComChannel::new());
     let can_tx_channel = &*mk_static!(ComChannel, ComChannel::new());
-    let wifi_rx_channel = &*mk_static!(ComChannel, ComChannel::new());
+    let wifi_rx_channel = &*mk_static!(WifiRequests, WifiRequests::new());
+    let config_replies = &*mk_static!(ConfigReplies, ConfigReplies::new());
     let wifi_tx_channel = &*mk_static!(ComChannel, ComChannel::new());
 
     static SIGNAL_CONN: Signal<CriticalSectionRawMutex, bool> = Signal::new();
@@ -93,6 +102,7 @@ pub fn init() -> (
         can_tx_channel,
         wifi_rx_channel,
         wifi_tx_channel,
+        config_replies,
         wifi_connection,
         sig_can_bit_rate,
         config,

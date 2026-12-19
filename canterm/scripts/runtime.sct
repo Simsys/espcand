@@ -1,0 +1,19 @@
+mark,WPM runtime counters
+scan,180,01C4,01C4
+scan,180,02AC,02AC
+scan,180,02BC,02BC
+scan,180,040A,040A
+scan,180,044A,044A
+scan,180,046A,046A
+scan,180,05A5,05A7
+
+mark,IWS runtime counters
+scan,601,01C4,01C4
+scan,601,02AC,02AC
+scan,601,02BC,02BC
+scan,601,040A,040A
+scan,601,044A,044A
+scan,601,046A,046A
+scan,601,05A5,05A7
+
+mark,Finished

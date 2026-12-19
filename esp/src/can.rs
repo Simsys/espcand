@@ -114,6 +114,7 @@ pub async fn comm(
     wifi_connection: &'static Signal<CriticalSectionRawMutex, bool>,
     new_can_bit_rate: &'static Signal<CriticalSectionRawMutex, CanTiming>,
     capture_channel: &'static ComChannel,
+    telemetry: &'static crate::telemetry::Telemetry,
 ) {
     info!("start can receive");
     let trace = mk_static!(crate::capture::Trace, crate::capture::Trace::new());
@@ -124,6 +125,8 @@ pub async fn comm(
     let mut last_ecc = 0;
     let mut bus_off_since = None;
     let mut recovering = false;
+    let mut next_poll = Instant::now();
+    let mut auto_retry_after = 0u64;
     loop {
         if Instant::now() >= next {
             next = Instant::now() + Duration::from_millis(100);
@@ -155,15 +158,45 @@ pub async fn comm(
                 }
             }
         }
+        // Separate the 100 ms diagnostics tick from the CAN protocol scheduler.
+        // Hardware arbitration manages bus access; only an outstanding reply
+        // blocks the next request. No artificial bus-load or 2 s pacing gate.
+        if Instant::now() >= next_poll {
+            next_poll = Instant::now() + Duration::from_millis(5);
+            let now = Instant::now().as_millis();
+            telemetry.with(|e| e.expire(now));
+            let t = can.timing;
+            let clocks = u32::from(t.prescaler) * (1 + u32::from(t.tseg1) + u32::from(t.tseg2));
+            let twai = can.twai();
+            let can_ready = !is_connected && !wifi_connection.signaled() && !new_can_bit_rate.signaled()
+                && !twai.is_bus_off() && twai.transmit_error_count() < 128
+                && twai.receive_error_count() < 128 && (3800..=4200).contains(&clocks);
+            telemetry.with(|e| e.set_can_ready(can_ready));
+            if can_ready && crate::mqtt_client::is_connected() && now >= auto_retry_after {
+                if let Some(f) = telemetry.with(|e| e.candidate(now)) {
+                    let id = embedded_can::StandardId::new(f.sender).unwrap();
+                    let frame = <EspTwaiFrame as embedded_can::Frame>::new(id,f.data()).unwrap();
+                    telemetry.with(|e| e.will_transmit(f));
+                    let result = with_timeout(Duration::from_secs(1), can.twai().transmit_async(&frame)).await;
+                    let now = Instant::now().as_millis();
+                    let ok = matches!(result, Ok(Ok(())));
+                    telemetry.with(|e| e.attempted(now,f,ok));
+                    // Leave RX a chance to drain and avoid a tight loop on faults.
+                    next_poll = Instant::now() + Duration::from_millis(5);
+                    if !ok { auto_retry_after = now+100; }
+                }
+            }
+        }
+        let wake = core::cmp::min(next, next_poll);
         let wifi_conn = async { wifi_connection.wait().await };
         let can_bit_rate = async { new_can_bit_rate.wait().await };
         let bus_off = can.twai().is_bus_off();
         let rx_frame = async {
             if bus_off {
-                Timer::at(next).await;
+                Timer::at(wake).await;
                 Either::Second(())
             } else {
-                select(can.twai().receive_async(), Timer::at(next)).await
+                select(can.twai().receive_async(), Timer::at(wake)).await
             }
         };
         let tx_frame = async { can_tx_channel.receive().await };
@@ -171,12 +204,14 @@ pub async fn comm(
         match select4(wifi_conn, can_bit_rate, rx_frame, tx_frame).await {
             Either4::First(connected) => {
                 is_connected = connected;
+                if connected { telemetry.with(|e| e.set_can_ready(false)); }
                 last_state = None;
                 last_counts = [0; 8];
                 last_ecc = 0;
                 next = Instant::now();
             }
             Either4::Second(bit_rate) => {
+                telemetry.with(|e| { e.set_can_ready(false); e.cancel_pending(); });
                 can = can.change_timing(bit_rate);
                 TIMING_APPLIED.signal(());
                 bus_off_since = None;
@@ -196,6 +231,12 @@ pub async fn comm(
                         continue;
                     }
                 };
+                let now = Instant::now().as_millis();
+                if !frame.is_remote_frame() {
+                    if let embedded_can::Id::Standard(id) = frame.id() {
+                        telemetry.with(|e| e.receive(now,id.as_raw(),frame.data()));
+                    }
+                }
                 if is_connected {
                     match wifi_tx_channel.try_send(ComItem::ReceivedFrame(frame)) {
                         Ok(()) => (),
@@ -211,6 +252,7 @@ pub async fn comm(
                     if !is_connected { continue; }
                     // No request, ACK or error flag is sent by this controller
                     // during the measurement. Other bus nodes remain active.
+                    telemetry.with(|e| e.cancel_pending());
                     can = can.change_mode(TwaiMode::ListenOnly);
                     report(capture_channel, is_connected, CanDiagnostic::CaptureArmed);
                     // While armed, a disconnect, timing change or another CAN
@@ -287,6 +329,11 @@ pub async fn comm(
                         embedded_can::Id::Standard(id) => u32::from(id.as_raw()),
                         embedded_can::Id::Extended(id) => id.as_raw(),
                     };
+                    if !is_connected { continue; }
+                    if telemetry.with(|e| e.autonomous_pending(Instant::now().as_millis())) {
+                        report(capture_channel,is_connected,CanDiagnostic::TxError(id,"mqtt_poll_pending"));
+                        continue;
+                    }
                     let frame = if can_frame.is_remote_frame() {
                         EspTwaiFrame::new_remote(can_frame.id(), can_frame.dlc())
                     } else {
@@ -310,6 +357,14 @@ pub async fn comm(
                             }
                         }
                     };
+                    if matches!(&diagnostic, CanDiagnostic::TxOk(..)) {
+                        let now = Instant::now().as_millis();
+                        if !can_frame.is_remote_frame() {
+                            if let embedded_can::Id::Standard(id) = can_frame.id() {
+                                telemetry.with(|e| e.sent(now,id.as_raw(),can_frame.data()));
+                            }
+                        }
+                    }
                     if matches!(&diagnostic, CanDiagnostic::TxError(..)) {
                         error!("{diagnostic:?}");
                     }

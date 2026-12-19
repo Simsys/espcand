@@ -2,6 +2,7 @@ use std::{collections::{BTreeMap, BTreeSet}, time::Instant};
 use ratatui::{Frame, layout::Rect, style::Stylize, widgets::{Block, List, ListItem}};
 
 use serde::Deserialize;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -98,7 +99,11 @@ impl Tecalor {
                     && p.mask.is_none() && p.format == OutputFormat::Decimal && p.scale > 0.0
                     && p.write_min.zip(p.write_max).is_some_and(|(a,b)| a.is_finite() && b.is_finite() && a <= b);
                 let enumerated = p.format == OutputFormat::Enum
-                    && p.receiver == Some(0x301) && p.index == Some(0x0112);
+                    && ((p.receiver == Some(0x301) && p.index == Some(0x0112))
+                        || (p.receiver == Some(0x180) && p.index == Some(0x025f)
+                            && p.values.len() == 2
+                            && p.values.get("off") == Some(&0x0000)
+                            && p.values.get("on") == Some(&0x0100)));
                 color_eyre::eyre::ensure!(numeric || enumerated, "Invalid write configuration: {}", p.name);
             }
             match (p.can_id, &p.prefix) {
@@ -111,6 +116,42 @@ impl Tecalor {
         }
         let values = vec![None; parameters.len()];
         Ok(Self { parameters, values, ..Self::default() })
+    }
+
+    pub fn mqtt_rows(&self, own_id: u16) -> Result<Vec<String>, String> {
+        use corelib::mqtt_config::{DataPoint, MAX_POINTS};
+        let mut rows = Vec::new();
+        let mut names = BTreeSet::new();
+        for p in &self.parameters {
+            if !names.insert(&p.name) { return Err(format!("Duplicate data point: {}", p.name)); }
+            let source = if let (Some(id), Some(prefix)) = (p.can_id, &p.prefix) {
+                let pattern: String = prefix.iter().map(|b| format!("{b:02x}")).collect();
+                format!("passive,{},{id:03x},{pattern},{}", p.name, p.offset)
+            } else if let (Some(receiver), Some(index), Some(period)) = (p.receiver, p.index, p.poll_interval) {
+                if !p.poll_enabled { return Err(format!("Polling disabled: {}", p.name)); }
+                if receiver == own_id { return Err(format!("Receiver is own CAN address: {}", p.name)); }
+                format!("poll,{},{receiver:03x},{index:04x},{period}",p.name)
+            } else { return Err(format!("Missing data source: {}", p.name)); };
+            let format = match p.format {
+                OutputFormat::Decimal if p.unsigned || p.mask.is_some() => "u16",
+                OutputFormat::Decimal => "i16",
+                OutputFormat::Bool => "bool",
+                OutputFormat::Hex => "hex",
+                OutputFormat::Enum => "enum",
+            };
+            let opt_hex = |v: Option<u16>| v.map_or_else(|| "-".to_owned(), |v| format!("{v:04x}"));
+            let values = if p.values.is_empty() { "-".to_owned() } else {
+                p.values.iter().map(|(k,v)| format!("{k}={v:04x}")).collect::<Vec<_>>().join(";")
+            };
+            let (min,max) = (p.write_min.map_or_else(|| "-".to_owned(), |v| v.to_string()),
+                p.write_max.map_or_else(|| "-".to_owned(), |v| v.to_string()));
+            let row = format!("$mqtt-data,{source},{format},{},{},{},{},{},{values},{},{min},{max}",
+                p.scale,p.unit,p.timeout,opt_hex(p.invalid),opt_hex(p.mask),if p.write_enabled {"rw"} else {"r"});
+            DataPoint::parse(&row).map_err(|e| format!("Invalid MQTT data point {}: {e:?}",p.name))?;
+            rows.push(row);
+        }
+        if rows.len() > MAX_POINTS { return Err(format!("Too many data points (maximum {MAX_POINTS})")); }
+        Ok(rows)
     }
 
     fn now(&self) -> f64 {
@@ -195,8 +236,9 @@ impl Tecalor {
 
     fn display_value(p: &Parameter, raw: f64) -> String {
         match p.format {
+            OutputFormat::Decimal if p.scale == 1.0 => format!("{raw:.0}"),
             OutputFormat::Decimal => format!("{raw:.1}"),
-            OutputFormat::Bool => if raw != 0.0 { "EIN" } else { "AUS" }.to_owned(),
+            OutputFormat::Bool => if raw != 0.0 { "on" } else { "off" }.to_owned(),
             OutputFormat::Hex => format!("0x{:04X}", raw as u16),
             OutputFormat::Enum => p.values.iter()
                 .find(|(_, value)| **value == raw as u16)
@@ -205,20 +247,32 @@ impl Tecalor {
         }
     }
 
+    fn display_row(name: &str, value: &str, unit: &str, stale: bool,
+                   name_width: usize, value_width: usize, unit_width: usize) -> String {
+        let name_pad = name_width.saturating_sub(name.width());
+        let value_pad = value_width.saturating_sub(value.width());
+        let unit_pad = unit_width.saturating_sub(unit.width());
+        format!("{name}{:name_pad$} {:value_pad$}{value} {unit}{:unit_pad$}{}",
+                "", "", "", if stale { " !" } else { "" })
+    }
+
     pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let mut rows: Vec<ListItem> = self.parameters.iter().zip(self.values.iter()).map(|(p, value)| {
-            let name = &p.name;
-            match value {
-                Some((raw, time)) => {
-                    let stale = Self::stale(self.now(), *time, p.timeout);
-                    let displayed = Self::display_value(p, *raw);
-                    let item = ListItem::new(format!("{name:<17} {displayed:>6} {}{}", p.unit, if stale { " !" } else { "" }));
-                    if stale { item.yellow() } else { item.green() }
-                }
-                None => ListItem::new(format!("{name:<17}    ---")),
-            }
-        }).collect();
-        rows.push(ListItem::new("* / ? Zuordnung offen; ! Timeout"));
+        let name_width = self.parameters.iter().map(|p| p.name.width()).max().unwrap_or(0);
+        let unit_width = self.parameters.iter().map(|p| p.unit.width()).max().unwrap_or(0);
+        let displayed: Vec<_> = self.parameters.iter().zip(&self.values)
+            .map(|(p, value)| value.map_or_else(|| "---".to_owned(), |(raw, _)| Self::display_value(p, raw)))
+            .collect();
+        let value_width = displayed.iter().map(|s| s.width()).max().unwrap_or(0).max(6);
+        let now = self.now();
+        let mut rows: Vec<ListItem> = self.parameters.iter().zip(&self.values).zip(&displayed)
+            .map(|((p, value), text)| {
+                let stale = value.is_some_and(|(_, time)| Self::stale(now, time, p.timeout));
+                let unit = if value.is_some() { p.unit.as_str() } else { "" };
+                let item = ListItem::new(Self::display_row(&p.name, text, unit, stale,
+                    name_width, value_width, unit_width));
+                if stale { item.yellow() } else if value.is_some() { item.green() } else { item }
+            }).collect();
+        rows.push(ListItem::new("! Timeout"));
         frame.render_widget(List::new(rows).block(Block::bordered().title(" Tecalor Live Data ")), area);
     }
 }
@@ -234,27 +288,106 @@ mod tests {
     }
 
     #[test]
+    fn mqtt_export() {
+        let t = Tecalor::from_toml(include_str!("../tecalor.toml")).unwrap();
+        let rows = t.mqtt_rows(0x680).unwrap();
+        assert_eq!(rows.len(), 21);
+        assert!(!rows.iter().any(|r| r.contains(",buffer_target_temperature,")));
+        assert!(rows.iter().all(|s| corelib::mqtt_config::DataPoint::parse(s).is_ok()));
+        assert!(rows.iter().any(|r| r.starts_with("$mqtt-data,passive,compressor_running,601,600152,3,bool,")));
+        assert!(rows.iter().any(|r| r.starts_with("$mqtt-data,poll,operating_mode,301,0112,300,enum,")));
+    }
+
+    #[test]
+    fn mqtt_discovery_all_configured_points() {
+        use corelib::{mqtt_config::DataPoint, mqtt_discovery as d, mqtt_wire};
+        let t = Tecalor::from_toml(include_str!("../tecalor.toml")).unwrap();
+        let rows = t.mqtt_rows(0x680).unwrap();
+        let id = d::device_id(&[0xdc,6,0x75,0x66,0x87,0xac]);
+        let mut topics = std::collections::BTreeSet::new();
+        let mut binary = 0;
+        let mut writable = 0;
+        for row in &rows {
+            let p = DataPoint::parse(row).unwrap();
+            let key = d::Key::from_point(&p).unwrap();
+            if key.domain == d::Domain::BinarySensor { binary += 1; }
+            let topic = key.topic(&id).unwrap();
+            assert!(topics.insert(topic.as_str().to_owned()));
+            let json = d::config("tecalor",&id,&p).unwrap();
+            assert!(json.contains(format!("\"state_topic\":\"tecalor/data/{}\"",p.name).as_str()));
+            assert!(json.contains(format!("\"topic\":\"tecalor/valid/{}\"",p.name).as_str()));
+            assert!(json.contains("\"availability_mode\":\"all\""));
+            if p.writable {
+                writable += 1;
+                assert!(key.domain.writable());
+                assert!(json.contains(format!("\"command_topic\":\"tecalor/set/{}\"",p.name).as_str()));
+                assert!(json.contains("\"optimistic\":false"));
+                assert!(json.contains("\"retain\":false"));
+            } else {
+                assert!(!key.domain.writable());
+                assert!(!json.contains("command_topic"));
+            }
+            assert!(mqtt_wire::publish_prefix(&topic,json.len(),1,true).is_ok());
+        }
+        assert_eq!(topics.len(),21);
+        assert_eq!(binary,2);
+        assert_eq!(writable,5);
+    }
+
+    #[test]
+    fn display_columns_align() {
+        let a = Tecalor::display_row("room_temperature", "21.4", "°C", false, 33, 6, 2);
+        let b = Tecalor::display_row("room_effective_target_temperature", "---", "", false, 33, 6, 2);
+        let c = Tecalor::display_row("room_humidity", "37.0", "%", true, 33, 6, 2);
+        assert_eq!(a.find("21.4"), c.find("37.0"));
+        assert_eq!(a.find("°C"), c.find('%'));
+        assert_eq!(a.find("21.4").unwrap() + 4, b.find("---").unwrap() + 3);
+        assert!(c.ends_with(" !"));
+    }
+
+    #[test]
     fn enum_mode_display_and_write() {
         let mut t = Tecalor::from_toml(include_str!("../tecalor.toml")).unwrap();
-        let i = t.parameters.iter().position(|p| p.name == "Betriebsart").unwrap();
-        assert_eq!(t.poll_spec(i), Some((0x301, 0x0112, 60)));
-        for (name, raw) in [("aus", 0x0100), ("auto", 0x0b00), ("tag", 0x0300), ("nacht", 0x0400)] {
+        let i = t.parameters.iter().position(|p| p.name == "operating_mode").unwrap();
+        assert_eq!(t.poll_spec(i), Some((0x301, 0x0112, 300)));
+        for (name, raw) in [("off", 0x0100), ("auto", 0x0b00), ("day", 0x0300), ("night", 0x0400)] {
             t.poll_value(i, raw);
-            assert_eq!(Tecalor::display_value(&t.parameters[i], value(&t, "Betriebsart")), name);
-            assert_eq!(t.write_spec("Betriebsart", name, 0x680).unwrap(), (0x301, 0x0112, raw));
+            assert_eq!(Tecalor::display_value(&t.parameters[i], value(&t, "operating_mode")), name);
+            assert_eq!(t.write_spec("operating_mode", name, 0x680).unwrap(), (0x301, 0x0112, raw));
         }
         t.poll_value(i, 0x0900);
-        assert_eq!(Tecalor::display_value(&t.parameters[i], value(&t, "Betriebsart")), "0x0900");
+        assert_eq!(Tecalor::display_value(&t.parameters[i], value(&t, "operating_mode")), "0x0900");
         t.poll_value(i, 0x8000);
         assert!(t.values[i].is_none());
         for v in ["unknown", "0x0B00", "2816", "11"] {
-            assert!(t.write_spec("Betriebsart", v, 0x680).is_err());
+            assert!(t.write_spec("operating_mode", v, 0x680).is_err());
         }
         assert!(t.write_spec("Betriebsart WPM", "auto", 0x680).is_err());
-        assert!(t.write_spec("Betriebsart", "auto", 0x301).is_err());
-        assert_eq!(t.write_spec("Raum SOLL Tag", "21.5", 0x680).unwrap(), (0x301, 5, 215));
-        assert!(t.write_spec("Raum SOLL Tag", "24.1", 0x680).is_err());
-        assert!(t.write_spec("Raum SOLL Tag", "21.55", 0x680).is_err());
+        assert!(t.write_spec("operating_mode", "auto", 0x301).is_err());
+        assert_eq!(t.write_spec("room_day_target_temperature", "21.5", 0x680).unwrap(), (0x301, 5, 215));
+        assert!(t.write_spec("room_day_target_temperature", "24.1", 0x680).is_err());
+        assert!(t.write_spec("room_day_target_temperature", "21.55", 0x680).is_err());
+    }
+
+    #[test]
+    fn cooling_permission() {
+        let config = include_str!("../tecalor.toml");
+        let mut t = Tecalor::from_toml(config).unwrap();
+        let i = t.parameters.iter().position(|p| p.name == "cooling_enabled").unwrap();
+        assert_eq!(t.poll_spec(i), Some((0x180, 0x025f, 300)));
+        for (name, raw) in [("off", 0x0000), ("on", 0x0100)] {
+            t.poll_value(i, raw);
+            assert_eq!(Tecalor::display_value(&t.parameters[i], value(&t, "cooling_enabled")), name);
+            assert_eq!(t.write_spec("cooling_enabled", name, 0x680).unwrap(), (0x180, 0x025f, raw));
+        }
+        t.poll_value(i, 0x8000);
+        assert!(t.values[i].is_none());
+        for v in ["auto", "1", "0x0100", "256"] {
+            assert!(t.write_spec("cooling_enabled", v, 0x680).is_err());
+        }
+        assert!(t.write_spec("cooling_enabled", "on", 0x180).is_err());
+        assert!(Tecalor::from_toml(&config.replace("index = 0x025F", "index = 0x025B")).is_err());
+        assert!(Tecalor::from_toml(&config.replace("on = 0x0100", "on = 0x0200")).is_err());
     }
 
     #[test]
@@ -269,7 +402,7 @@ poll_interval = 60
 write_enabled = true
 [parameter.values]
 auto = 0x0b00
-aus = 0x0100
+off = 0x0100
 "#;
         assert!(Tecalor::from_toml(config).is_ok());
         assert!(Tecalor::from_toml(&config.replace("0x0100", "0x0b00")).is_err());
@@ -283,7 +416,7 @@ aus = 0x0100
     #[test]
     fn replay_timeout() {
         let mut t = Tecalor::from_toml(include_str!("../tecalor.toml")).unwrap();
-        let i = t.parameters.iter().position(|p| p.name == "Raum IST").unwrap();
+        let i = t.parameters.iter().position(|p| p.name == "room_temperature").unwrap();
         assert_eq!(t.parameters[i].timeout, 120);
         t.advance_replay(1000.0);
         t.receive("$rf,301,7,c0011100ce0000");
@@ -306,30 +439,26 @@ aus = 0x0100
         t.receive("$rf,180,7,60795e01000000");
         t.receive("$rf,601,7,60015201000000");
         t.receive("$rf,180,7,6079fa0a20015c");
-        assert_eq!(value(&t, "Ladepumpe"), 0x0100 as f64);
-        assert_eq!(value(&t, "WW-Anforderung?"), 0x0100 as f64);
-        assert_eq!(value(&t, "Verdichter"), 0x0100 as f64);
-        assert_eq!(value(&t, "Relaisstatus"), 0x15c as f64);
-        assert_eq!(value(&t, "WW-Ladung Bit4?"), 0x10 as f64);
+        assert_eq!(value(&t, "charging_pump_running"), 0x0100 as f64);
+        assert_eq!(value(&t, "compressor_running"), 0x0100 as f64);
         t.receive("$rf,180,7,6079fa0a20014c");
-        assert_eq!(value(&t, "WW-Ladung Bit4?"), 0.0);
         t.receive("$rf,180,7,60795300000000");
-        assert_eq!(value(&t, "Ladepumpe"), 0.0);
+        assert_eq!(value(&t, "charging_pump_running"), 0.0);
     }
 
     #[test]
     fn decode_and_ignore_other_frames() {
         let mut t = Tecalor::from_toml(include_str!("../tecalor.toml")).unwrap();
         t.receive("$rf,180,7,60790c00610000");
-        assert!((value(&t, "Aussen IST") - 9.7).abs() < 1e-9);
+        assert!((value(&t, "outdoor_temperature") - 9.7).abs() < 1e-9);
         t.receive("$rf,301,7,c0011100ce0000");
-        assert!((value(&t, "Raum IST") - 20.6).abs() < 1e-9);
+        assert!((value(&t, "room_temperature") - 20.6).abs() < 1e-9);
         t.receive("$rf,301,7,c1011100ff0000");
         t.receive("$rf,301,87,c0011100ff0000");
         t.receive("$rf,301,7,c0011100xx0000");
-        assert!((value(&t, "Raum IST") - 20.6).abs() < 1e-9);
+        assert!((value(&t, "room_temperature") - 20.6).abs() < 1e-9);
         t.receive("$rf,180,7,60790cff9c0000");
-        assert_eq!(value(&t, "Aussen IST"), -10.0);
+        assert_eq!(value(&t, "outdoor_temperature"), -10.0);
         t.reset();
         assert!(t.values.iter().all(Option::is_none));
     }

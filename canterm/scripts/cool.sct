@@ -1,0 +1,8 @@
+# Local USB-CAN test only
+mark,kühlen start
+scan,180,0287,0287
+scan,180,03a5,03a5
+scan,180,03e8,03e8
+scan,180,05dd,05dd
+scan,180,053b,053b
+mark,Test end
